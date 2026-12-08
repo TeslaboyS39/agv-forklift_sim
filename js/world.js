@@ -1,7 +1,7 @@
 // Membangun dunia simulasi: lantai, dinding, marka jalan, palet awal, dan AGV.
 // Menghasilkan objek state simulasi (S) yang dipakai physics, view, dan HUD.
 import * as THREE from 'three';
-import { DECK_T } from './constants.js';
+import { DECK_T, PALLET_MASS } from './constants.js';
 import { deriveDims } from './config.js';
 import { renderer, scene, sun } from './graphics.js';
 import { shadowAll, disposeGroup, makeConcreteTexture, makeHazardTexture } from './scene-utils.js';
@@ -24,6 +24,7 @@ export function buildWorld(cfg, layout) {
         forkTarget: null, stab: 0, limited: false, safetyT: 0, blockedT: 0, blockedBy: '',
         paused: false, follow: true, lastFollow: null, scanAngle: 0, time: 0,
         events: [], carriedFrom: null, selected: null,
+        loadMass: 0, loadLC: 0,   // massa total & load center muatan yang dibawa
         notify: () => {},
     };
 
@@ -215,7 +216,8 @@ function addLoad(S, x, z, yaw, bottom, supportedBy) {
     g.add(box, edges, tape);
     shadowAll(g);
     worldGroup.add(g);
-    const L = { x, z, yaw, bottom, carried: false, supportedBy, mesh: g, o: null, dirty: true };
+    const mass = PALLET_MASS + S.cfg.boxMassMin + Math.random() * (S.cfg.boxMassMax - S.cfg.boxMassMin);
+    const L = { x, z, yaw, bottom, mass, carried: false, supportedBy, mesh: g, o: null, dirty: true };
     g.userData.load = L;   // untuk klik/raycast di selection.js
     settleLoad(S, L);
     S.loads.push(L);

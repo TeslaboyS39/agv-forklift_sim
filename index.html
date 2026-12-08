@@ -42,6 +42,9 @@
                             <div class="unit"><input type="number" step="any" id="agvHeight" value="1.4"><span>m</span></div>
                         </div></div>
                     <div class="field"><label for="maxSpeed">Kecepatan maksimum</label><div class="unit"><input type="number" step="any" id="maxSpeed" value="1.5"><span>m/s</span></div></div>
+                    <div class="field"><label for="agvMass">Berat AGV (tanpa beban)</label><div class="unit"><input type="number" step="any" id="agvMass" value="2800"><span>kg</span></div></div>
+                    <div class="field"><label for="capacity">Kapasitas angkat (rated)</label><div class="unit"><input type="number" step="any" id="capacity" value="1500"><span>kg</span></div></div>
+                    <div class="field"><label for="loadCenter">Load center (rated)</label><div class="unit"><input type="number" step="any" id="loadCenter" value="0.6"><span>m</span></div></div>
                 </fieldset>
                 <fieldset>
                     <legend>Palet &amp; Box</legend>
@@ -52,6 +55,11 @@
                         </div></div>
                     <div class="field"><label for="palletHeight">Tinggi palet</label><div class="unit"><input type="number" step="any" id="palletHeight" value="0.15"><span>m</span></div></div>
                     <div class="field"><label for="boxHeight">Tinggi box</label><div class="unit"><input type="number" step="any" id="boxHeight" value="0.9"><span>m</span></div></div>
+                    <div class="field stack"><label for="boxMassMin">Berat box (min &ndash; maks, acak per box)</label>
+                        <div class="inputs">
+                            <div class="unit"><input type="number" step="any" id="boxMassMin" value="150"><span>kg</span></div><span class="x">&ndash;</span>
+                            <div class="unit"><input type="number" step="any" id="boxMassMax" value="500"><span>kg</span></div>
+                        </div></div>
                 </fieldset>
             </div>
         </div>
@@ -95,6 +103,8 @@
             <div class="kv"><span>Tinggi</span><span class="val" id="hFork">-</span></div>
             <div class="bar"><div id="hForkBar"></div></div>
             <div class="kv"><span>Muatan</span><span class="val" id="hLoad">-</span></div>
+            <div class="kv"><span>Beban / kapasitas</span><span class="val" id="hMass">-</span></div>
+            <div class="bar"><div id="hMassBar"></div></div>
         </div>
         <div class="sec">
             <div class="cap"><span>Asisten docking</span></div>

@@ -16,6 +16,11 @@ export const STEER_RETURN = 2.4;          // rad/s, kemudi kembali ke tengah
 export const LIFT_SPEED = 0.3;            // m/s
 export const PRECISION = 0.3;             // faktor kecepatan mode presisi (Shift)
 
+export const PALLET_MASS = 25;           // kg, palet kayu kosong
+export const DERATE_FROM = 3.0;           // m, di atas tinggi ini kapasitas mulai turun
+export const DERATE_PER_M = 0.05;         // penurunan kapasitas per meter di atas DERATE_FROM
+export const LIFT_LOADED_DROP = 0.35;     // kecepatan angkat turun s.d. 35% pada beban penuh
+
 export const G = 9.81;
 export const EPS = 1e-4;
 export const DT = 1 / 120;                // langkah fisika tetap

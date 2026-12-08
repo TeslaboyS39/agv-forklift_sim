@@ -6,6 +6,7 @@ import { clamp, approach } from './utils.js';
 import {
     TINE_T, MAST_T, ALIGN_TOL, MIN_INSERT, ACCEL, BRAKE, ROLL_DECEL,
     MAX_STEER, STEER_RATE, STEER_RETURN, LIFT_SPEED, PRECISION, G, EPS, DT,
+    DERATE_FROM, DERATE_PER_M, LIFT_LOADED_DROP,
 } from './constants.js';
 import { obb, toWorld, obbOverlap, pointInObb, angleDiffMod } from './geometry.js';
 
@@ -77,11 +78,45 @@ export function supportUnder(S, o) {
     return { h, sups };
 }
 
-// Tinggi titik berat gabungan AGV + muatan (massa relatif sederhana).
+// Tinggi titik berat gabungan AGV + muatan (massa sebenarnya, kg).
 function cgHeight(S, forkY) {
-    let m = 1, mh = 0.4 * S.dim.H;
-    for (const cr of S.carried) { m += 0.4; mh += 0.4 * (forkY + cr.dy + S.dim.loadH / 2); }
+    let m = S.cfg.agvMass, mh = m * 0.4 * S.dim.H;
+    for (const cr of S.carried) { m += cr.load.mass; mh += cr.load.mass * (forkY + cr.dy + S.dim.loadH / 2); }
     return mh / m;
+}
+
+// ----------------------------------------------------------------------
+// Massa & kapasitas
+// ----------------------------------------------------------------------
+
+// Kapasitas efektif (kg) untuk load center lc (m dari muka garpu) pada tinggi garpu forkY.
+// Turun bila lc > load center rated (kapasitas x LC rated / LC aktual) dan di atas DERATE_FROM.
+export function effectiveCapacity(S, lc, forkY) {
+    const c = S.cfg;
+    const byLc = c.capacity * Math.min(1, c.loadCenter / Math.max(lc, 1e-3));
+    return byLc * Math.max(0, 1 - DERATE_PER_M * Math.max(0, forkY - DERATE_FROM));
+}
+
+// Palet L beserta semua yang bertumpuk di atasnya (yang ikut terangkat).
+export function collectChain(S, L) {
+    const chain = [L];
+    for (let i = 0; i < chain.length; i++) {
+        for (const M of S.loads) if (!M.carried && M.supportedBy === chain[i] && !chain.includes(M)) chain.push(M);
+    }
+    return chain;
+}
+
+// Massa total & load center (jarak titik berat dari muka garpu) sekumpulan muatan pada pose AGV.
+export function chainLoadInfo(S, chain) {
+    const a = S.agv, face = S.dim.L / 2 + MAST_T;
+    const c = Math.cos(a.yaw), s = Math.sin(a.yaw);
+    let mass = 0, moment = 0;
+    for (const M of chain) {
+        const lx = (M.x - a.x) * c - (M.z - a.z) * s;
+        mass += M.mass;
+        moment += M.mass * (lx - face);
+    }
+    return { mass, lc: mass ? moment / mass : 0 };
 }
 
 // ----------------------------------------------------------------------
@@ -106,17 +141,21 @@ function stepDrive(S, keys, dt) {
     const vrev = vmax * 0.5;
     S.limited = vmax < S.cfg.maxSpeed * 0.99;
 
+    // Gaya dorong & rem tetap, jadi percepatan turun sebanding massa total (F = m a)
+    const k = S.cfg.agvMass / (S.cfg.agvMass + S.loadMass);
+    const acc = ACCEL * k, brk = BRAKE * k;
+
     let v = a.v;
-    if (keys.Space) v = approach(v, 0, BRAKE * dt);
-    else if (fwd && !back) v = v < 0 ? approach(v, 0, BRAKE * dt) : v + ACCEL * dt;
-    else if (back && !fwd) v = v > 0 ? approach(v, 0, BRAKE * dt) : v - ACCEL * dt;
+    if (keys.Space) v = approach(v, 0, brk * dt);
+    else if (fwd && !back) v = v < 0 ? approach(v, 0, brk * dt) : v + acc * dt;
+    else if (back && !fwd) v = v > 0 ? approach(v, 0, brk * dt) : v - acc * dt;
     else v = approach(v, 0, ROLL_DECEL * dt);
-    if (v > vmax) v = Math.max(vmax, a.v - BRAKE * dt);
-    if (v < -vrev) v = Math.min(-vrev, a.v + BRAKE * dt);
+    if (v > vmax) v = Math.max(vmax, a.v - brk * dt);
+    if (v < -vrev) v = Math.min(-vrev, a.v + brk * dt);
 
     // Penjaga stabilitas lateral (anti terguling saat belok)
     S.stab = Math.abs(v * v * Math.tan(a.steer) / d.wheelbase) * cgHeight(S, a.forkY) / (G * d.W / 2);
-    if (S.stab > 0.8) { v = approach(v, 0, BRAKE * dt); S.safetyT = 0.6; }
+    if (S.stab > 0.8) { v = approach(v, 0, brk * dt); S.safetyT = 0.6; }
     a.v = v;
     if (v === 0) return;
 
@@ -140,14 +179,18 @@ function stepDrive(S, keys, dt) {
 
 function forkVelocity(S, keys) {
     const prec = precise(keys) ? PRECISION : 1;
+    // Naik lebih lambat saat berbeban; turun tidak terpengaruh
+    const upSpeed = LIFT_SPEED * (1 - LIFT_LOADED_DROP * clamp(S.loadMass / S.cfg.capacity, 0, 1));
     if (keys.KeyR || keys.KeyF) {
         S.forkTarget = null;
-        return ((keys.KeyR ? 1 : 0) - (keys.KeyF ? 1 : 0)) * LIFT_SPEED * prec;
+        if (keys.KeyR && !keys.KeyF) return upSpeed * prec;
+        if (keys.KeyF && !keys.KeyR) return -LIFT_SPEED * prec;
+        return 0;
     }
     if (S.forkTarget !== null) {
         const diff = S.forkTarget - S.agv.forkY;
         if (Math.abs(diff) < 1e-4) { S.forkTarget = null; return 0; }
-        return Math.sign(diff) * Math.min(LIFT_SPEED, Math.abs(diff) / DT);
+        return Math.sign(diff) * Math.min(diff > 0 ? upSpeed : LIFT_SPEED, Math.abs(diff) / DT);
     }
     return 0;
 }
@@ -177,7 +220,15 @@ function stepFork(S, keys, dt) {
         if (best) {
             const chk = insertionCheck(S, best, sh);
             if (!chk.ok) { S.notify(chk.msg); S.forkTarget = null; return; }
-            attach(S, best, best.bottom + d.pocketTop - TINE_T);
+            const chain = collectChain(S, best);
+            const info = chainLoadInfo(S, chain);
+            const cap = effectiveCapacity(S, info.lc, ny);
+            if (info.mass > cap) {
+                S.notify(`Kelebihan beban: ${Math.round(info.mass)} kg (${chain.length} palet) > kapasitas ${Math.round(cap)} kg pada load center ${info.lc.toFixed(2)} m.`);
+                S.forkTarget = null;
+                return;
+            }
+            attach(S, chain, best.bottom + d.pocketTop - TINE_T);
             const hit = findCollision(S, a, ny);
             if (hit) { detach(S, a.forkY); S.notify(`Tidak bisa mengangkat: ${hit}`); S.forkTarget = null; return; }
             a.forkY = ny;
@@ -202,6 +253,13 @@ function stepFork(S, keys, dt) {
             S.events.push({ type: 'place', x: base.x, z: base.z, bottom: base.bottom, count });
             return;
         }
+    }
+
+    // Menaikkan muatan: kapasitas turun di ketinggian tertentu
+    if (vy > 0 && S.carried.length && S.loadMass > effectiveCapacity(S, S.loadLC, ny)) {
+        S.notify(`Kapasitas pada ketinggian ${ny.toFixed(2)} m hanya ${Math.round(effectiveCapacity(S, S.loadLC, ny))} kg (beban ${Math.round(S.loadMass)} kg).`);
+        S.forkTarget = null;
+        return;
     }
 
     const hit = findCollision(S, a, ny);
@@ -230,14 +288,13 @@ function insertionCheck(S, L, sh) {
     return { ok: true };
 }
 
-// Pasang palet L + semua yang bertumpuk di atasnya ke carriage.
-function attach(S, L, contactForkY) {
+// Pasang rangkaian muatan (palet dasar = chain[0]) ke carriage.
+function attach(S, chain, contactForkY) {
     const a = S.agv;
-    const chain = [L];
-    for (let i = 0; i < chain.length; i++) {
-        for (const M of S.loads) if (!M.carried && M.supportedBy === chain[i] && !chain.includes(M)) chain.push(M);
-    }
-    L.supportedBy = null;
+    const info = chainLoadInfo(S, chain);
+    S.loadMass = info.mass;
+    S.loadLC = info.lc;
+    chain[0].supportedBy = null;
     const c = Math.cos(a.yaw), s = Math.sin(a.yaw);
     S.carried = chain.map((M) => {
         M.carried = true;
@@ -254,6 +311,8 @@ function detach(S, forkY) {
         settleLoad(S, L);
     }
     S.carried = [];
+    S.loadMass = 0;
+    S.loadLC = 0;
 }
 
 // Satu langkah fisika tetap.

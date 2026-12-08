@@ -2,7 +2,7 @@
 import { $, clamp, DEG } from './utils.js';
 import { TINE_T, MAST_T, ALIGN_TOL, MIN_INSERT } from './constants.js';
 import { obb, toWorld, obbOverlap, pointInObb, angleDiffMod } from './geometry.js';
-import { agvShapes, supportUnder, forkActive } from './physics.js';
+import { agvShapes, supportUnder, forkActive, effectiveCapacity, collectChain } from './physics.js';
 import { slotAt, addressAt } from './address.js';
 
 function setTag(id, text, cls, title = '') {
@@ -37,7 +37,16 @@ export function updateHud(S, keys) {
     $('hFork').textContent = `${a.forkY.toFixed(3)} / ${d.maxLift.toFixed(2)} m`;
     setBar('hForkBar', a.forkY / d.maxLift, 'var(--accent)');
     $('hLoad').textContent = S.carried.length ? `${S.carried.length} palet dari ${S.carriedFrom || 'luar slot'}` : '-';
-    setTag('hLoadTag', S.carried.length ? 'Membawa' : 'Kosong', S.carried.length ? 'info' : 'dim');
+    // Kapasitas efektif: saat kosong dihitung pada load center rated
+    const cap = effectiveCapacity(S, S.carried.length ? S.loadLC : S.cfg.loadCenter, a.forkY);
+    const util = S.loadMass / cap;
+    $('hMass').textContent = `${Math.round(S.loadMass)} / ${Math.round(cap)} kg`;
+    $('hMass').title = S.carried.length ? `Load center aktual ${S.loadLC.toFixed(2)} m` : '';
+    setBar('hMassBar', util, util < 0.75 ? 'var(--ok)' : util < 0.95 ? 'var(--warn)' : 'var(--err)');
+    if (!S.carried.length) setTag('hLoadTag', 'Kosong', 'dim');
+    else if (util >= 0.95) setTag('hLoadTag', 'Batas kapasitas', 'err');
+    else if (util >= 0.75) setTag('hLoadTag', 'Beban berat', 'warn');
+    else setTag('hLoadTag', 'Membawa', 'info');
 
     // Stabilitas
     const st = Math.min(1, S.stab / 0.8);
@@ -81,7 +90,7 @@ function assistText(S) {
         const { h, sups } = supportUnder(S, bs.o);
         const stable = h === 0 || sups.some((L) => pointInObb(L.o, bs.x, bs.z));
         const dest = addressAt(S, bs.x, bs.z, h);
-        return `Membawa muatan. Akan diletakkan di: <b>${dest || 'luar slot'}</b><br>`
+        return `Membawa ${Math.round(S.loadMass)} kg. Akan diletakkan di: <b>${dest || 'luar slot'}</b><br>`
             + `Jarak ke ${h > 0 ? 'tumpukan' : 'lantai'} di bawah: <b>${(bs.y0 - h).toFixed(2)} m</b><br>`
             + `${mark(stable, 'posisi stabil untuk diletakkan', 'belum lurus di atas tumpukan')}<br>Tekan <b>F</b> untuk meletakkan.`;
     }
@@ -113,7 +122,12 @@ function assistText(S) {
     const latTol = d.pw / 2 - d.spread / 2 - d.tineW / 2;
     const tip = d.L / 2 + MAST_T + d.forkLen;
     const ins = clamp((tip - (bestDist - d.pd / 2)) / d.pd, 0, 1);
+    // Perkiraan beban bila level ini diangkat (ikut semua palet di atasnya), garpu masuk penuh
+    const chain = collectChain(S, lvl);
+    const mass = chain.reduce((m, L) => m + L.mass, 0);
+    const cap = effectiveCapacity(S, d.pd / 2, a.forkY);
     return `Palet di depan: <b>${addressAt(S, lvl.x, lvl.z, lvl.bottom) || 'luar slot'}</b> (tumpukan ${stack.length})<br>`
+        + `${mark(mass <= cap, `beban ${Math.round(mass)} kg (${chain.length} palet)`, `beban ${Math.round(mass)} kg (${chain.length} palet) &gt; ${Math.round(cap)} kg`)}<br>`
         + `${mark(ang < ALIGN_TOL * DEG, `sudut ${ang.toFixed(1)}°`, `sudut ${ang.toFixed(1)}°, luruskan`)}<br>`
         + `${mark(Math.abs(lat) <= latTol, `samping ${Math.abs(lat).toFixed(2)} m`, `geser ${lat > 0 ? 'kanan' : 'kiri'} ${Math.abs(lat).toFixed(2)} m`)}<br>`
         + `${mark(need === 0, 'tinggi garpu pas pocket', `${need > 0 ? 'naikkan' : 'turunkan'} ${Math.abs(need).toFixed(2)} m (tekan ${level})`)}<br>`

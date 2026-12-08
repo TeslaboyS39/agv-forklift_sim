@@ -77,16 +77,19 @@ export function updateSlotInfo(S) {
         el.innerHTML = '<span class="hint">Klik slot di peta atau di scene untuk melihat alamat dan isinya.</span>';
         return;
     }
-    const filled = new Set(stackAt(S, slot).map((L) => levelOf(S, L.bottom)));
+    const stack = stackAt(S, slot);
+    const byLevel = new Map(stack.map((L) => [levelOf(S, L.bottom), L]));
     const max = S.cfg.maxLevels;
     let rows = '';
     for (let lv = max; lv >= 1; lv--) {
-        const on = filled.has(lv);
-        rows += `<div class="lvl${on ? ' on' : ''}"><span>${slot.id}-${lv}</span><span>${on ? 'terisi' : 'kosong'}</span></div>`;
+        const L = byLevel.get(lv);
+        rows += `<div class="lvl${L ? ' on' : ''}"><span>${slot.id}-${lv}</span><span>${L ? `${Math.round(L.mass)} kg` : 'kosong'}</span></div>`;
     }
+    const total = stack.reduce((m, L) => m + L.mass, 0);
     const dist = Math.hypot(slot.x - S.agv.x, slot.z - S.agv.z);
     el.innerHTML = `<div class="slot-head"><span class="addr">${slot.id}</span>`
-        + `<span class="tag ${filled.size ? 'info' : 'dim'}">${filled.size ? `${filled.size}/${max} level` : 'Kosong'}</span></div>`
+        + `<span class="tag ${stack.length ? 'info' : 'dim'}">${stack.length ? `${stack.length}/${max} level` : 'Kosong'}</span></div>`
         + rows
+        + (stack.length ? `<div class="kv"><span>Berat tumpukan</span><span class="val">${Math.round(total)} kg</span></div>` : '')
         + `<div class="kv"><span>Jarak dari AGV</span><span class="val">${dist.toFixed(1)} m</span></div>`;
 }

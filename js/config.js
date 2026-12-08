@@ -1,6 +1,6 @@
 // Parameter simulasi: membaca form, validasi, dan dimensi turunan.
 import { $, clamp } from './utils.js';
-import { DECK_T, MAST_T } from './constants.js';
+import { DECK_T, MAST_T, PALLET_MASS } from './constants.js';
 import { computeLayout } from './layout.js';
 
 // id input di form -> label untuk pesan error
@@ -8,9 +8,11 @@ export const FIELDS = {
     areaLength: 'Panjang area', areaWidth: 'Lebar area', pathWidth: 'Lebar jalan', boxGap: 'Jarak antar box',
     maxLevels: 'Tumpukan maksimum', fillPercent: 'Isi awal gudang',
     agvLength: 'Panjang AGV', agvWidth: 'Lebar AGV', agvHeight: 'Tinggi AGV', maxSpeed: 'Kecepatan maksimum',
+    agvMass: 'Berat AGV', capacity: 'Kapasitas angkat', loadCenter: 'Load center',
     paletteLength: 'Panjang palet', paletteWidth: 'Lebar palet', palletHeight: 'Tinggi palet', boxHeight: 'Tinggi box',
+    boxMassMin: 'Berat box minimum', boxMassMax: 'Berat box maksimum',
 };
-const ZERO_OK = new Set(['boxGap', 'fillPercent']);
+const ZERO_OK = new Set(['boxGap', 'fillPercent', 'boxMassMin']);
 
 export function readConfig() {
     const c = {};
@@ -63,5 +65,14 @@ export function validate(c) {
     if (c.pathWidth < turnNeed) warnings.push(`Lebar jalan < ${turnNeed.toFixed(2)} m (panjang AGV + garpu): belok 90&deg; masuk ke slot akan sulit.`);
     if (c.boxGap < 0.1) warnings.push('Jarak antar box &lt; 0.1 m: sangat rapat, garpu mudah menabrak palet sebelah.');
     if (d.W < c.paletteWidth * 0.5) warnings.push('AGV jauh lebih sempit dari palet: muatan bisa kurang stabil.');
+
+    // Massa & kapasitas
+    if (c.boxMassMin > c.boxMassMax) errors.push('Berat box minimum tidak boleh lebih besar dari maksimum.');
+    const lc = c.paletteLength / 2;   // pusat beban palet saat garpu masuk penuh
+    const capAtLc = c.capacity * Math.min(1, c.loadCenter / lc);
+    if (lc > c.loadCenter) warnings.push(`Pusat beban palet (${lc.toFixed(2)} m) melebihi load center rated (${c.loadCenter} m): kapasitas efektif turun ke ${Math.round(capAtLc)} kg.`);
+    const heaviest = PALLET_MASS + c.boxMassMax;
+    if (heaviest > capAtLc) warnings.push(`Palet terberat (${Math.round(heaviest)} kg) melebihi kapasitas efektif (${Math.round(capAtLc)} kg): sebagian palet tidak bisa diangkat.`);
+    else if (c.maxLevels > 1 && heaviest * c.maxLevels > capAtLc) warnings.push(`Tumpukan ${c.maxLevels} level bisa mencapai ${Math.round(heaviest * c.maxLevels)} kg (&gt; kapasitas ${Math.round(capAtLc)} kg): ambil dari level atas dulu.`);
     return { errors, warnings, layout };
 }

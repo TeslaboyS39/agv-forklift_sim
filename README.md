@@ -14,11 +14,13 @@ Simulasi 3D **AGV forklift di gudang** dalam satu halaman. Isi parameter gudang,
 - **Deteksi tabrakan** antara bodi, garpu, dan muatan terhadap palet dan dinding gudang.
 - **Ambil palet secara fisik.** Garpu harus sejajar dengan palet (toleransi ±10°), setinggi celah palet (pocket), dan masuk minimal 60%. Mengangkat palet bawah ikut membawa tumpukan di atasnya.
 - **Letakkan palet secara fisik.** Muatan turun sampai menyentuh lantai atau tumpukan lalu terlepas. Posisi yang tidak stabil (titik berat di luar tumpukan) ditolak.
+- **Massa & kapasitas angkat.** Setiap box punya berat acak dalam rentang yang diatur, ditambah 25 kg palet. Kapasitas efektif turun bila titik berat muatan lebih jauh dari load center rated (kapasitas × LC rated / LC aktual) dan sebesar 5% per meter di atas tinggi angkat 3 m. Muatan yang melebihi kapasitas ditolak saat diangkat. Mengangkat palet bawah berarti mengangkat seluruh tumpukan di atasnya.
+- **Dinamika bergantung massa:** akselerasi dan pengereman turun sebanding massa total (AGV + muatan), kecepatan angkat turun hingga 35% pada beban penuh, dan titik berat untuk perhitungan stabilitas memakai massa sebenarnya.
 - **Fitur keselamatan AGV:** kecepatan otomatis dibatasi saat garpu tinggi atau membawa muatan, dan rem otomatis saat ada risiko terguling ketika belok.
 - **Alamat Baris-Bay-Level** (misalnya `B-07-2`): baris berhuruf, bay bernomor, level dihitung dari lantai. Kode slot dicat di lantai depan tiap slot, huruf baris di kedua ujung baris.
-- **Peta gudang (minimap)** dengan slot berwarna sesuai tinggi tumpukan dan posisi AGV. Klik slot di peta atau di scene 3D untuk melihat alamat, isi tiap level, dan jarak dari AGV.
+- **Peta gudang (minimap)** dengan slot berwarna sesuai tinggi tumpukan dan posisi AGV. Klik slot di peta atau di scene 3D untuk melihat alamat, isi dan berat tiap level, total berat tumpukan, serta jarak dari AGV.
 - **Notifikasi beralamat** saat palet diambil atau diletakkan, misalnya "Palet diambil dari A-05-1".
-- **Panel bantuan** yang menampilkan alamat palet di depan, sudut, posisi samping, tinggi garpu, dan seberapa dalam garpu sudah masuk ke palet.
+- **Panel bantuan** yang menampilkan alamat palet di depan, perkiraan berat yang akan terangkat dibanding kapasitas, sudut, posisi samping, tinggi garpu, dan seberapa dalam garpu sudah masuk ke palet.
 - **Kamera ikuti / bebas** dengan kontrol mouse (putar, geser, zoom).
 - **Tampilan bergaya aplikasi industri:** tema gelap dengan aksen kuning safety, panel telemetri, lantai beton dengan marka jalan, dan dinding bergaris hazard.
 
@@ -28,7 +30,7 @@ Buka folder ini di VS Code lalu jalankan **Live Server** (port sudah diatur ke 5
 
 Tidak ada build step dan tidak perlu install dependensi. Butuh koneksi internet untuk memuat Three.js dari CDN.
 
-1. Isi form **Konfigurasi Simulasi** (semua satuan meter). Nilai bawaan sudah siap pakai.
+1. Isi form **Konfigurasi Simulasi** (ukuran dalam meter, berat dalam kg). Nilai bawaan sudah siap pakai.
 2. Klik **Mulai Simulasi**.
 3. Kemudikan AGV dengan keyboard (lihat tabel di bawah). Tombol **⚙ Parameter** membuka form lagi untuk mengubah konfigurasi.
 
@@ -59,9 +61,13 @@ Tidak ada build step dan tidak perlu install dependensi. Butuh koneksi internet 
 | Isi awal gudang | 55 % | Persentase slot yang terisi saat mulai |
 | Dimensi AGV (P x L x T) | 1.8 x 1.0 x 1.4 m | |
 | Kecepatan maksimum | 1.5 m/s | Mundur maksimal setengahnya |
+| Berat AGV (tanpa beban) | 2800 kg | Menentukan seberapa besar muatan memperlambat akselerasi & rem |
+| Kapasitas angkat (rated) | 1500 kg | Berlaku pada load center rated |
+| Load center (rated) | 0.6 m | Jarak titik berat muatan dari muka garpu saat kapasitas rated berlaku |
 | Dimensi palet (P x L) | 1.2 x 0.8 m | Garpu masuk searah sisi panjang |
 | Tinggi palet | 0.15 m | Minimal 0.10 m agar ada ruang untuk garpu |
 | Tinggi box | 0.9 m | |
+| Berat box (min – maks) | 150 – 500 kg | Berat tiap box diacak dalam rentang ini; palet kosong +25 kg |
 
 ## Batasan
 
