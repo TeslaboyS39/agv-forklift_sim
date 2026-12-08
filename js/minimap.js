@@ -113,6 +113,24 @@ export function drawMinimap(S) {
         ctx.strokeRect(x - 1.5, y - 1.5, w + 3, h + 3);
     }
 
+    // Mode otomatis: rute rencana, slot asal (hijau) dan tujuan (ungu) tugas aktif
+    const A = S.auto;
+    if (A && A.path && A.path.length > 1) {
+        ctx.strokeStyle = '#58a6ff';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        A.path.forEach((p, i) => { const [px, py] = toPx(S, p.x, p.z); if (i) ctx.lineTo(px, py); else ctx.moveTo(px, py); });
+        ctx.stroke();
+    }
+    if (A && A.job) {
+        ctx.lineWidth = 2;
+        for (const [slot, col] of [[A.job.task.from.slot, '#3fb950'], [A.job.task.to.slot, '#bc8cff']]) {
+            const [x, y, w, h] = slotRect(slot);
+            ctx.strokeStyle = col;
+            ctx.strokeRect(x - 1.5, y - 1.5, w + 3, h + 3);
+        }
+    }
+
     // AGV: bodi + garpu, dengan muatan bila membawa
     const a = S.agv;
     const poly = (pts, fill, stroke) => {

@@ -14,10 +14,14 @@ export function clearKeys() {
 }
 
 // getSim: fungsi yang mengembalikan state simulasi aktif (atau null).
-export function initInput({ getSim, onToggleCamera }) {
+// onManual: dipanggil saat tombol kemudi/garpu ditekan (untuk menjeda mode otomatis).
+export function initInput({ getSim, onToggleCamera, onManual }) {
     window.addEventListener('keydown', (e) => {
         const S = getSim();
         if (!S || S.paused) return;
+        if (e.target instanceof HTMLInputElement) return;    // sedang mengetik alamat
+        const drive = GAME_KEYS.has(e.code) && !e.code.startsWith('Shift');
+        if ((drive || /^Digit[1-9]$/.test(e.code)) && onManual) onManual();
         if (GAME_KEYS.has(e.code)) { keys[e.code] = true; e.preventDefault(); }
         if (e.code === 'KeyC' && !e.repeat) onToggleCamera();
         const m = /^Digit([1-9])$/.exec(e.code);

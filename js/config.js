@@ -63,6 +63,9 @@ export function validate(c) {
     if (!layout.slots.length) errors.push('Area terlalu kecil: tidak ada slot palet yang muat dengan parameter ini.');
     const turnNeed = totalLen + 0.3;
     if (c.pathWidth < turnNeed) warnings.push(`Lebar jalan < ${turnNeed.toFixed(2)} m (panjang AGV + garpu): belok 90&deg; masuk ke slot akan sulit.`);
+    // Mode otomatis: AGV + muatan harus bisa berputar di jalan (diagonal footprint + ruang aman)
+    const autoNeed = Math.hypot(d.L + MAST_T + c.paletteLength + 0.05, d.W) + 0.2;
+    if (c.pathWidth >= turnNeed && c.pathWidth < autoNeed) warnings.push(`Lebar jalan < ${autoNeed.toFixed(2)} m: mode otomatis bisa gagal memutar AGV yang membawa palet.`);
     if (c.boxGap < 0.1) warnings.push('Jarak antar box &lt; 0.1 m: sangat rapat, garpu mudah menabrak palet sebelah.');
     if (d.W < c.paletteWidth * 0.5) warnings.push('AGV jauh lebih sempit dari palet: muatan bisa kurang stabil.');
 

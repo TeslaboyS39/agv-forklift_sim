@@ -27,7 +27,7 @@
                         <div class="unit"><input type="number" step="any" id="areaLength" value="30"><span>m</span></div><span class="x">&times;</span>
                         <div class="unit"><input type="number" step="any" id="areaWidth" value="20"><span>m</span></div>
                     </div></div>
-                <div class="field"><label for="pathWidth">Lebar jalan (aisle)</label><div class="unit"><input type="number" step="any" id="pathWidth" value="3.5"><span>m</span></div></div>
+                <div class="field"><label for="pathWidth">Lebar jalan (aisle)</label><div class="unit"><input type="number" step="any" id="pathWidth" value="4"><span>m</span></div></div>
                 <div class="field"><label for="boxGap">Jarak antar box</label><div class="unit"><input type="number" step="any" id="boxGap" value="0.3"><span>m</span></div></div>
                 <div class="field"><label for="maxLevels">Tumpukan maksimum (1-9)</label><div class="unit"><input type="number" step="1" id="maxLevels" value="3"><span>lvl</span></div></div>
                 <div class="field"><label for="fillPercent">Isi awal gudang</label><div class="unit"><input type="number" step="any" id="fillPercent" value="55"><span>%</span></div></div>
@@ -115,6 +115,29 @@
         <div class="cap"><span>Peta gudang</span><span class="val" id="mapCursor"></span></div>
         <canvas id="minimap"></canvas>
         <div id="slotInfo"></div>
+        <div id="slotActions">
+            <button class="btn sm" id="btnSetFrom">Jadikan asal</button>
+            <button class="btn sm" id="btnSetTo">Jadikan tujuan</button>
+        </div>
+    </div>
+</div>
+
+<!-- ===== Tugas otomatis ===== -->
+<div id="taskPanel" class="panel">
+    <div class="cap"><span>Tugas otomatis</span><span id="autoTag" class="tag dim">Manual</span></div>
+    <div class="task-form">
+        <input id="taskFrom" placeholder="Dari: A-05-2" autocomplete="off" spellcheck="false">
+        <span class="arrow">&rarr;</span>
+        <input id="taskTo" placeholder="Ke: C-10" autocomplete="off" spellcheck="false">
+        <button class="btn" id="btnAddTask" title="Tambah ke antrian">Tambah</button>
+    </div>
+    <div id="taskMsg"></div>
+    <ol id="taskList"></ol>
+    <div id="autoPhase"></div>
+    <div class="task-foot">
+        <button class="btn primary" id="btnAuto">Mulai otomatis</button>
+        <button class="btn" id="btnCancelTask">Batalkan</button>
+        <button class="btn" id="btnClearTasks" title="Hapus tugas yang sudah selesai/gagal">Bersihkan</button>
     </div>
 </div>
 
@@ -132,6 +155,7 @@
     </div>
     <p><b>Ambil:</b> tekan level (mis. <kbd>1</kbd>), luruskan sampai indikator &#10003;, maju sampai garpu masuk penuh, lalu <kbd>R</kbd>.</p>
     <p><b>Letakkan:</b> posisikan muatan di atas lantai kosong atau tumpukan, <kbd>F</kbd> sampai terlepas, lalu mundur.</p>
+    <p><b>Otomatis:</b> isi Dari/Ke di panel <i>Tugas otomatis</i> (atau klik slot lalu <i>Jadikan asal/tujuan</i>), tekan <b>Mulai otomatis</b>. Menekan tombol kemudi menjeda mode otomatis.</p>
 </div>
 <div id="toast" class="panel"></div>
 <div id="notice" class="panel"></div>

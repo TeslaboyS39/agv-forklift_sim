@@ -26,6 +26,7 @@ export function updateHud(S, keys) {
     setBar('hSpeedBar', Math.abs(a.v) / S.cfg.maxSpeed, a.v < 0 ? 'var(--warn)' : 'var(--info)');
     if (S.safetyT > 0) setTag('hDriveTag', 'Rem stabilitas', 'err');
     else if (S.blockedT > 0) setTag('hDriveTag', 'Terhalang', 'warn', S.blockedBy);
+    else if (S.ctrl) setTag('hDriveTag', 'Otomatis', 'info');
     else if (S.limited) setTag('hDriveTag', 'Dibatasi', 'warn', 'Kecepatan dibatasi karena garpu tinggi / membawa muatan');
     else setTag('hDriveTag', 'Normal', 'ok');
     $('hSteer').textContent = `${(a.steer * DEG).toFixed(0)}°`;
@@ -54,10 +55,10 @@ export function updateHud(S, keys) {
     setBar('hStabBar', st, st < 0.6 ? 'var(--ok)' : st < 1 ? 'var(--warn)' : 'var(--err)');
 
     // Status di bar atas
-    const moving = Math.abs(a.v) > 0.01 || forkActive(S, keys);
+    const moving = Math.abs(a.v) > 0.01 || forkActive(S, keys) || Boolean(S.ctrl);
     const alert = S.blockedT > 0 || S.safetyT > 0;
     $('simState').className = `chip ${alert ? 'alert' : moving ? 'ok' : ''}`;
-    $('simStateText').textContent = S.blockedT > 0 ? 'TERHALANG' : S.safetyT > 0 ? 'REM DARURAT' : moving ? 'BERGERAK' : 'SIAGA';
+    $('simStateText').textContent = S.blockedT > 0 ? 'TERHALANG' : S.safetyT > 0 ? 'REM DARURAT' : S.ctrl ? 'OTOMATIS' : moving ? 'BERGERAK' : 'SIAGA';
     const t = Math.floor(S.time);
     $('simClock').textContent = `T+${String(Math.floor(t / 60)).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}`;
 
@@ -92,7 +93,7 @@ function assistText(S) {
         const dest = addressAt(S, bs.x, bs.z, h);
         return `Membawa ${Math.round(S.loadMass)} kg. Akan diletakkan di: <b>${dest || 'luar slot'}</b><br>`
             + `Jarak ke ${h > 0 ? 'tumpukan' : 'lantai'} di bawah: <b>${(bs.y0 - h).toFixed(2)} m</b><br>`
-            + `${mark(stable, 'posisi stabil untuk diletakkan', 'belum lurus di atas tumpukan')}<br>Tekan <b>F</b> untuk meletakkan.`;
+            + `${mark(stable, 'posisi stabil untuk diletakkan', 'belum lurus di atas tumpukan')}<br>${S.ctrl ? 'Dikendalikan mode otomatis.' : 'Tekan <b>F</b> untuk meletakkan.'}`;
     }
 
     // Cari palet terdekat di depan garpu

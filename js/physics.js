@@ -130,10 +130,13 @@ function stepDrive(S, keys, dt) {
     const fwd = keys.KeyW || keys.ArrowUp, back = keys.KeyS || keys.ArrowDown;
     const left = keys.KeyA || keys.ArrowLeft, right = keys.KeyD || keys.ArrowRight;
 
-    // Kemudi dengan laju terbatas, kembali ke tengah bila dilepas
+    // Kemudi dengan laju terbatas, kembali ke tengah bila dilepas.
+    // Mode otomatis (S.ctrl): target sudut kemudi & kecepatan dari autopilot.
+    const ctrl = S.ctrl;
     const sIn = (left ? 1 : 0) - (right ? 1 : 0);
-    const rate = sIn ? STEER_RATE : STEER_RETURN;
-    a.steer += clamp(sIn * MAX_STEER - a.steer, -rate * dt, rate * dt);
+    const steerTarget = ctrl ? clamp(ctrl.steer, -MAX_STEER, MAX_STEER) : sIn * MAX_STEER;
+    const rate = ctrl || sIn ? STEER_RATE : STEER_RETURN;
+    a.steer += clamp(steerTarget - a.steer, -rate * dt, rate * dt);
 
     // Batas kecepatan: turun saat garpu tinggi / membawa muatan (fitur keselamatan AGV)
     const liftFrac = clamp((a.forkY - 0.3) / Math.max(0.05, d.maxLift - 0.3), 0, 1);
@@ -146,7 +149,10 @@ function stepDrive(S, keys, dt) {
     const acc = ACCEL * k, brk = BRAKE * k;
 
     let v = a.v;
-    if (keys.Space) v = approach(v, 0, brk * dt);
+    if (ctrl) {
+        const tv = clamp(ctrl.speed, -vrev, vmax);
+        v = approach(v, tv, (Math.abs(tv) < Math.abs(v) || tv * v < 0 ? brk : acc) * dt);
+    } else if (keys.Space) v = approach(v, 0, brk * dt);
     else if (fwd && !back) v = v < 0 ? approach(v, 0, brk * dt) : v + acc * dt;
     else if (back && !fwd) v = v > 0 ? approach(v, 0, brk * dt) : v - acc * dt;
     else v = approach(v, 0, ROLL_DECEL * dt);
@@ -316,7 +322,10 @@ function detach(S, forkY) {
 }
 
 // Satu langkah fisika tetap.
+const NO_KEYS = {};
+
 export function step(S, keys, dt) {
+    if (S.ctrl) keys = NO_KEYS;   // mode otomatis: keyboard diabaikan
     stepDrive(S, keys, dt);
     stepFork(S, keys, dt);
     S.time += dt;

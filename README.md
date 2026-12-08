@@ -20,6 +20,11 @@ Simulasi 3D **AGV forklift di gudang** dalam satu halaman. Isi parameter gudang,
 - **Alamat Baris-Bay-Level** (misalnya `B-07-2`): baris berhuruf, bay bernomor, level dihitung dari lantai. Kode slot dicat di lantai depan tiap slot, huruf baris di kedua ujung baris.
 - **Peta gudang (minimap)** dengan slot berwarna sesuai tinggi tumpukan dan posisi AGV. Klik slot di peta atau di scene 3D untuk melihat alamat, isi dan berat tiap level, total berat tumpukan, serta jarak dari AGV.
 - **Notifikasi beralamat** saat palet diambil atau diletakkan, misalnya "Palet diambil dari A-05-1".
+- **Mode otomatis (antrian tugas).** Masukkan tugas "dari alamat X ke slot Y" (misalnya `A-05-2 → C-10`), atau klik slot lalu *Jadikan asal/tujuan*. AGV merencanakan rute sendiri, mengambil palet, membawanya, dan meletakkannya di level berikutnya pada slot tujuan, lalu lanjut ke tugas berikutnya.
+  - Perencana rute **Hybrid A*** yang mematuhi kinematika kemudi belakang (maju/mundur, manuver beberapa titik di jalan sempit), dengan cek tabrakan footprint AGV + garpu/muatan.
+  - Pengikut rute **pure pursuit**, docking dua tahap (dekati, cek kelurusan, mundur dan ulangi bila belum lurus, lalu masuk), serta pemulihan otomatis bila tersenggol (mundur sedikit lalu rencanakan ulang).
+  - Validasi saat tugas mulai: palet ada, tidak melebihi kapasitas, tumpukan tujuan tidak melebihi level maksimum dan tinggi angkat.
+  - Rute tampil di lantai 3D dan di peta, dengan slot asal (hijau) dan tujuan (ungu). Menekan tombol kemudi menjeda mode otomatis.
 - **Panel bantuan** yang menampilkan alamat palet di depan, perkiraan berat yang akan terangkat dibanding kapasitas, sudut, posisi samping, tinggi garpu, dan seberapa dalam garpu sudah masuk ke palet.
 - **Kamera ikuti / bebas** dengan kontrol mouse (putar, geser, zoom).
 - **Tampilan bergaya aplikasi industri:** tema gelap dengan aksen kuning safety, panel telemetri, lantai beton dengan marka jalan, dan dinding bergaris hazard.
@@ -32,7 +37,8 @@ Tidak ada build step dan tidak perlu install dependensi. Butuh koneksi internet 
 
 1. Isi form **Konfigurasi Simulasi** (ukuran dalam meter, berat dalam kg). Nilai bawaan sudah siap pakai.
 2. Klik **Mulai Simulasi**.
-3. Kemudikan AGV dengan keyboard (lihat tabel di bawah). Tombol **⚙ Parameter** membuka form lagi untuk mengubah konfigurasi.
+3. Untuk mode otomatis, isi **Dari** dan **Ke** di panel *Tugas otomatis*, klik **Tambah**, lalu **Mulai otomatis**. Tugas bisa diantrikan sebanyak apa pun.
+4. Atau kemudikan AGV dengan keyboard (lihat tabel di bawah). Tombol **⚙ Parameter** membuka form lagi untuk mengubah konfigurasi.
 
 ### Kontrol
 
@@ -55,7 +61,7 @@ Tidak ada build step dan tidak perlu install dependensi. Butuh koneksi internet 
 | Parameter | Bawaan | Keterangan |
 |---|---|---|
 | Ukuran storage area (P x L) | 30 x 20 m | Batas gudang, sekaligus batas tabrakan |
-| Lebar jalan | 3.5 m | Minimal lebar AGV + 0.2 m |
+| Lebar jalan | 4 m | Minimal lebar AGV + 0.2 m. Mode otomatis butuh ruang untuk memutar AGV yang membawa palet (bawaan: sekitar 3.6 m); di bawah itu muncul peringatan |
 | Jarak antar box | 0.3 m | Celah antar slot palet |
 | Tumpukan maksimum | 3 | 1–9 level; menentukan tinggi angkat maksimum |
 | Isi awal gudang | 55 % | Persentase slot yang terisi saat mulai |
@@ -72,7 +78,8 @@ Tidak ada build step dan tidak perlu install dependensi. Butuh koneksi internet 
 ## Batasan
 
 - Fisika berupa model kinematik dengan langkah tetap (120 Hz), bukan physics engine penuh. Palet tidak bisa jatuh atau terguling, dan posisi yang tidak stabil ditolak.
-- AGV dikemudikan manual. Belum ada navigasi otomatis, perencanaan rute, atau sistem tugas.
+- Mode otomatis untuk satu AGV, tugas dijalankan berurutan. Rute direncanakan terhadap palet yang diam (tidak ada rintangan bergerak), dan palet yang diletakkan miring (> 4°) harus diambil manual.
+- Perencanaan rute butuh sekitar 0.2–0.5 detik per rute; AGV berhenti sejenak saat merencanakan.
 - Layout hanya berupa tumpukan palet di lantai (block stacking), belum ada rak bertingkat.
 
 ## Struktur repo
@@ -91,6 +98,10 @@ js/world.js              Membangun scene: lantai, dinding, marka, palet awal, AG
 js/agv-model.js          Model 3D AGV forklift
 js/view.js               Sinkronisasi state fisika ke mesh tiap frame
 js/hud.js                Panel telemetri, asisten docking, notifikasi
+js/planner.js            Perencana rute Hybrid A* + occupancy grid & distance field (tanpa Three.js)
+js/autopilot.js          Antrian tugas, validasi, state machine docking, pengikut rute (tanpa Three.js)
+js/tasks-ui.js           Panel Tugas otomatis
+js/path-view.js          Garis rute di lantai 3D
 js/minimap.js            Peta gudang 2D
 js/selection.js          Klik/pilih slot di scene 3D, penanda, panel info slot
 js/camera.js             Kamera ikuti / bebas
