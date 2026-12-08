@@ -1,0 +1,28 @@
+// Input keyboard. `keys` menyimpan tombol yang sedang ditekan (berdasarkan event.code).
+import { setForkLevel } from './physics.js';
+import { warn } from './hud.js';
+
+export const keys = {};
+
+const GAME_KEYS = new Set([
+    'KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyR', 'KeyF', 'Space',
+    'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'ShiftLeft', 'ShiftRight',
+]);
+
+export function clearKeys() {
+    for (const k in keys) keys[k] = false;
+}
+
+// getSim: fungsi yang mengembalikan state simulasi aktif (atau null).
+export function initInput({ getSim, onToggleCamera }) {
+    window.addEventListener('keydown', (e) => {
+        const S = getSim();
+        if (!S || S.paused) return;
+        if (GAME_KEYS.has(e.code)) { keys[e.code] = true; e.preventDefault(); }
+        if (e.code === 'KeyC' && !e.repeat) onToggleCamera();
+        const m = /^Digit([1-9])$/.exec(e.code);
+        if (m && !setForkLevel(S, +m[1])) warn(`Level maksimum ${S.cfg.maxLevels}.`);
+    });
+    window.addEventListener('keyup', (e) => { keys[e.code] = false; });
+    window.addEventListener('blur', clearKeys);
+}

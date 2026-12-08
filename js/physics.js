@@ -1,0 +1,275 @@
+// Fisika simulasi: kinematika AGV, tabrakan, serta ambil/letakkan palet.
+// Modul ini tidak bergantung pada Three.js; ia hanya mengubah state S.
+// Mesh disinkronkan terpisah oleh view.js (lihat flag L.dirty).
+// Kejadian ambil/letakkan dicatat ke S.events sebagai data; main.js yang memformatnya.
+import { clamp, approach } from './utils.js';
+import {
+    TINE_T, MAST_T, ALIGN_TOL, MIN_INSERT, ACCEL, BRAKE, ROLL_DECEL,
+    MAX_STEER, STEER_RATE, STEER_RETURN, LIFT_SPEED, PRECISION, G, EPS, DT,
+} from './constants.js';
+import { obb, toWorld, obbOverlap, pointInObb, angleDiffMod } from './geometry.js';
+
+// Perbarui footprint tabrakan muatan setelah posisinya berubah.
+export function settleLoad(S, L) {
+    L.o = obb(L.x, L.z, S.dim.pd / 2, S.dim.pw / 2, L.yaw);
+    L.dirty = true;
+}
+
+// ----------------------------------------------------------------------
+// Bentuk tabrakan
+// ----------------------------------------------------------------------
+
+// Bentuk tabrakan AGV (bodi+mast, 2 garpu, muatan yang dibawa) pada pose p.
+export function agvShapes(S, p, forkY) {
+    const d = S.dim;
+    const [bx, bz] = toWorld(p.x, p.z, p.yaw, MAST_T / 2, 0);
+    const body = { o: obb(bx, bz, d.L / 2 + MAST_T / 2, d.W / 2, p.yaw), y0: 0, y1: d.mastH };
+    const tines = [-1, 1].map((sg) => {
+        const [tx, tz] = toWorld(p.x, p.z, p.yaw, d.L / 2 + MAST_T + d.forkLen / 2, sg * d.spread / 2);
+        return { o: obb(tx, tz, d.forkLen / 2, d.tineW / 2, p.yaw), y0: forkY, y1: forkY + TINE_T };
+    });
+    const carried = S.carried.map((cr) => {
+        const [lx, lz] = toWorld(p.x, p.z, p.yaw, cr.lx, cr.lz);
+        const yaw = p.yaw + cr.dyaw, b = forkY + cr.dy;
+        return { load: cr.load, x: lx, z: lz, yaw, o: obb(lx, lz, d.pd / 2, d.pw / 2, yaw), y0: b, y1: b + d.loadH };
+    });
+    return { body, tines, carried };
+}
+
+function inBounds(S, o) {
+    const ex = o.hx * Math.abs(o.c) + o.hz * Math.abs(o.s);
+    const ez = o.hx * Math.abs(o.s) + o.hz * Math.abs(o.c);
+    return Math.abs(o.cx) + ex <= S.dim.AL / 2 + EPS && Math.abs(o.cz) + ez <= S.dim.AW / 2 + EPS;
+}
+
+const yOver = (s, y0, y1) => s.y1 > y0 + EPS && s.y0 < y1 - EPS;
+
+// Nama bagian yang bertabrakan pada pose p, atau null bila bebas.
+export function findCollision(S, p, forkY) {
+    const d = S.dim;
+    const sh = agvShapes(S, p, forkY);
+    if (!inBounds(S, sh.body.o)) return 'bodi vs dinding';
+    for (const t of sh.tines) if (!inBounds(S, t.o)) return 'garpu vs dinding';
+    for (const c of sh.carried) if (!inBounds(S, c.o)) return 'muatan vs dinding';
+    for (const L of S.loads) {
+        if (L.carried) continue;
+        const ly0 = L.bottom, ly1 = L.bottom + d.loadH;
+        if (yOver(sh.body, ly0, ly1) && obbOverlap(sh.body.o, L.o)) return 'bodi vs palet';
+        for (const t of sh.tines) {
+            if (!obbOverlap(t.o, L.o)) continue;
+            // Garpu sejajar boleh masuk ke pocket (di bawah dek atas); selain itu palet padat.
+            const solid0 = angleDiffMod(p.yaw, L.yaw) < ALIGN_TOL ? ly0 + d.pocketTop : ly0;
+            if (t.y1 > solid0 + EPS && t.y0 < ly1 - EPS) return 'garpu vs palet';
+        }
+        for (const c of sh.carried) if (yOver(c, ly0, ly1) && obbOverlap(c.o, L.o)) return 'muatan vs palet';
+    }
+    return null;
+}
+
+// Permukaan tertinggi di bawah footprint o (lantai = 0) beserta muatan penopangnya.
+export function supportUnder(S, o) {
+    let h = 0, sups = [];
+    for (const L of S.loads) {
+        if (L.carried || !obbOverlap(o, L.o, 0.01)) continue;
+        const top = L.bottom + S.dim.loadH;
+        if (top > h + EPS) { h = top; sups = [L]; } else if (Math.abs(top - h) <= EPS) sups.push(L);
+    }
+    return { h, sups };
+}
+
+// Tinggi titik berat gabungan AGV + muatan (massa relatif sederhana).
+function cgHeight(S, forkY) {
+    let m = 1, mh = 0.4 * S.dim.H;
+    for (const cr of S.carried) { m += 0.4; mh += 0.4 * (forkY + cr.dy + S.dim.loadH / 2); }
+    return mh / m;
+}
+
+// ----------------------------------------------------------------------
+// Langkah fisika
+// ----------------------------------------------------------------------
+const precise = (keys) => keys.ShiftLeft || keys.ShiftRight;
+
+function stepDrive(S, keys, dt) {
+    const a = S.agv, d = S.dim;
+    const prec = precise(keys) ? PRECISION : 1;
+    const fwd = keys.KeyW || keys.ArrowUp, back = keys.KeyS || keys.ArrowDown;
+    const left = keys.KeyA || keys.ArrowLeft, right = keys.KeyD || keys.ArrowRight;
+
+    // Kemudi dengan laju terbatas, kembali ke tengah bila dilepas
+    const sIn = (left ? 1 : 0) - (right ? 1 : 0);
+    const rate = sIn ? STEER_RATE : STEER_RETURN;
+    a.steer += clamp(sIn * MAX_STEER - a.steer, -rate * dt, rate * dt);
+
+    // Batas kecepatan: turun saat garpu tinggi / membawa muatan (fitur keselamatan AGV)
+    const liftFrac = clamp((a.forkY - 0.3) / Math.max(0.05, d.maxLift - 0.3), 0, 1);
+    const vmax = S.cfg.maxSpeed * (1 - 0.7 * liftFrac) * (S.carried.length ? 0.8 : 1) * prec;
+    const vrev = vmax * 0.5;
+    S.limited = vmax < S.cfg.maxSpeed * 0.99;
+
+    let v = a.v;
+    if (keys.Space) v = approach(v, 0, BRAKE * dt);
+    else if (fwd && !back) v = v < 0 ? approach(v, 0, BRAKE * dt) : v + ACCEL * dt;
+    else if (back && !fwd) v = v > 0 ? approach(v, 0, BRAKE * dt) : v - ACCEL * dt;
+    else v = approach(v, 0, ROLL_DECEL * dt);
+    if (v > vmax) v = Math.max(vmax, a.v - BRAKE * dt);
+    if (v < -vrev) v = Math.min(-vrev, a.v + BRAKE * dt);
+
+    // Penjaga stabilitas lateral (anti terguling saat belok)
+    S.stab = Math.abs(v * v * Math.tan(a.steer) / d.wheelbase) * cgHeight(S, a.forkY) / (G * d.W / 2);
+    if (S.stab > 0.8) { v = approach(v, 0, BRAKE * dt); S.safetyT = 0.6; }
+    a.v = v;
+    if (v === 0) return;
+
+    // Model sepeda kemudi-belakang: poros depan bergerak searah hadap
+    const yawRate = v * Math.tan(a.steer) / d.wheelbase;
+    const ny = a.yaw + yawRate * dt;
+    const [ax, az] = toWorld(a.x, a.z, a.yaw, d.axleX, 0);
+    const nax = ax + Math.cos(a.yaw) * v * dt, naz = az - Math.sin(a.yaw) * v * dt;
+    const p = { x: nax - d.axleX * Math.cos(ny), z: naz + d.axleX * Math.sin(ny), yaw: ny };
+
+    const hit = findCollision(S, p, a.forkY);
+    if (hit) {
+        if (Math.abs(v) > 0.3) S.notify(`Tabrakan: ${hit}!`);
+        a.v = 0;
+        S.blockedT = 0.3; S.blockedBy = hit;
+        return;
+    }
+    a.x = p.x; a.z = p.z; a.yaw = p.yaw;
+    a.spin -= v * dt / d.wheelR;
+}
+
+function forkVelocity(S, keys) {
+    const prec = precise(keys) ? PRECISION : 1;
+    if (keys.KeyR || keys.KeyF) {
+        S.forkTarget = null;
+        return ((keys.KeyR ? 1 : 0) - (keys.KeyF ? 1 : 0)) * LIFT_SPEED * prec;
+    }
+    if (S.forkTarget !== null) {
+        const diff = S.forkTarget - S.agv.forkY;
+        if (Math.abs(diff) < 1e-4) { S.forkTarget = null; return 0; }
+        return Math.sign(diff) * Math.min(LIFT_SPEED, Math.abs(diff) / DT);
+    }
+    return 0;
+}
+
+// Apakah garpu sedang/akan bergerak (dipakai indikator status).
+export const forkActive = (S, keys) => Boolean(keys.KeyR || keys.KeyF || S.forkTarget !== null);
+
+function stepFork(S, keys, dt) {
+    const a = S.agv, d = S.dim;
+    const vy = forkVelocity(S, keys);
+    if (vy === 0) return;
+    const ny = clamp(a.forkY + vy * dt, 0, d.maxLift);
+    if (ny === a.forkY) { S.forkTarget = null; return; }
+
+    // Mengangkat: garpu menyentuh dek atas palet -> palet (dan tumpukan di atasnya) terangkat
+    if (vy > 0 && !S.carried.length) {
+        const sh = agvShapes(S, a, a.forkY);
+        const oldTop = a.forkY + TINE_T, newTop = ny + TINE_T;
+        let best = null;
+        for (const L of S.loads) {
+            if (L.carried) continue;
+            const ceil = L.bottom + d.pocketTop;
+            if (oldTop > ceil + EPS || newTop <= ceil + EPS) continue;
+            if (!sh.tines.some((t) => obbOverlap(t.o, L.o))) continue;
+            if (!best || L.bottom < best.bottom) best = L;
+        }
+        if (best) {
+            const chk = insertionCheck(S, best, sh);
+            if (!chk.ok) { S.notify(chk.msg); S.forkTarget = null; return; }
+            attach(S, best, best.bottom + d.pocketTop - TINE_T);
+            const hit = findCollision(S, a, ny);
+            if (hit) { detach(S, a.forkY); S.notify(`Tidak bisa mengangkat: ${hit}`); S.forkTarget = null; return; }
+            a.forkY = ny;
+            S.events.push({ type: 'pick', x: best.x, z: best.z, bottom: best.bottom, count: S.carried.length });
+            return;
+        }
+    }
+
+    // Menurunkan muatan: berhenti di permukaan bawah lalu terlepas dari garpu
+    if (vy < 0 && S.carried.length) {
+        const bs = agvShapes(S, a, ny).carried[0];
+        const { h, sups } = supportUnder(S, bs.o);
+        if (bs.y0 <= h + EPS) {
+            const sup = sups.find((L) => pointInObb(L.o, bs.x, bs.z));
+            if (h > 0 && !sup) { S.notify('Tidak stabil: titik berat muatan tidak berada di atas tumpukan.'); S.forkTarget = null; return; }
+            const contact = h - S.carried[0].dy;
+            const base = S.carried[0].load, count = S.carried.length;
+            base.supportedBy = sup || null;
+            detach(S, contact);
+            a.forkY = contact;
+            S.forkTarget = null;
+            S.events.push({ type: 'place', x: base.x, z: base.z, bottom: base.bottom, count });
+            return;
+        }
+    }
+
+    const hit = findCollision(S, a, ny);
+    if (hit) { S.forkTarget = null; S.blockedT = 0.3; S.blockedBy = hit; return; }
+    a.forkY = ny;
+}
+
+// Syarat mengangkat: sejajar, kedua garpu di bawah palet, dan masuk cukup dalam.
+function insertionCheck(S, L, sh) {
+    const a = S.agv, d = S.dim;
+    const ang = angleDiffMod(a.yaw, L.yaw);
+    if (ang >= ALIGN_TOL) return { ok: false, msg: 'Garpu tidak sejajar dengan palet.' };
+    const hx = Math.cos(a.yaw), hz = -Math.sin(a.yaw);    // arah depan
+    const sx = Math.sin(a.yaw), sz = Math.cos(a.yaw);     // arah kanan
+    const ext = d.pd / 2 * Math.abs(Math.cos(ang)) + d.pw / 2 * Math.abs(Math.sin(ang));
+    const lc = L.x * hx + L.z * hz;
+    let minRatio = 1;
+    for (const t of sh.tines) {
+        const tc = t.o.cx * hx + t.o.cz * hz;
+        const overlap = Math.min(tc + d.forkLen / 2, lc + ext) - Math.max(tc - d.forkLen / 2, lc - ext);
+        minRatio = Math.min(minRatio, overlap / (2 * ext));
+        const lat = (t.o.cx - L.x) * sx + (t.o.cz - L.z) * sz;
+        if (Math.abs(lat) + d.tineW / 2 > d.pw / 2 + 0.01) return { ok: false, msg: 'Garpu tidak sepenuhnya di bawah palet, geser ke tengah.' };
+    }
+    if (minRatio < MIN_INSERT) return { ok: false, msg: `Garpu baru masuk ${(Math.max(0, minRatio) * 100).toFixed(0)}%, maju lagi (min ${MIN_INSERT * 100}%).` };
+    return { ok: true };
+}
+
+// Pasang palet L + semua yang bertumpuk di atasnya ke carriage.
+function attach(S, L, contactForkY) {
+    const a = S.agv;
+    const chain = [L];
+    for (let i = 0; i < chain.length; i++) {
+        for (const M of S.loads) if (!M.carried && M.supportedBy === chain[i] && !chain.includes(M)) chain.push(M);
+    }
+    L.supportedBy = null;
+    const c = Math.cos(a.yaw), s = Math.sin(a.yaw);
+    S.carried = chain.map((M) => {
+        M.carried = true;
+        const dx = M.x - a.x, dz = M.z - a.z;
+        return { load: M, lx: dx * c - dz * s, lz: dx * s + dz * c, dy: M.bottom - contactForkY, dyaw: M.yaw - a.yaw };
+    });
+}
+
+// Lepaskan semua muatan pada tinggi garpu tertentu.
+function detach(S, forkY) {
+    for (const s of agvShapes(S, S.agv, forkY).carried) {
+        const L = s.load;
+        L.x = s.x; L.z = s.z; L.yaw = s.yaw; L.bottom = s.y0; L.carried = false;
+        settleLoad(S, L);
+    }
+    S.carried = [];
+}
+
+// Satu langkah fisika tetap.
+export function step(S, keys, dt) {
+    stepDrive(S, keys, dt);
+    stepFork(S, keys, dt);
+    S.time += dt;
+    S.safetyT = Math.max(0, S.safetyT - dt);
+    S.blockedT = Math.max(0, S.blockedT - dt);
+}
+
+// Target tinggi garpu untuk level n. Tanpa muatan: tengah pocket level n.
+// Dengan muatan: muatan 5 cm di atas level n. Mengembalikan false bila level di luar batas.
+export function setForkLevel(S, n) {
+    if (n > S.cfg.maxLevels) return false;
+    const d = S.dim, base = (n - 1) * d.loadH;
+    S.forkTarget = clamp(S.carried.length ? base + 0.05 - S.carried[0].dy : base + (d.pocketTop - TINE_T) / 2, 0, d.maxLift);
+    return true;
+}

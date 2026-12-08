@@ -1,40 +1,146 @@
 <!DOCTYPE html>
 <html lang="id">
 <head>
-    <meta charset="UTF-8">
-    <title>AGV Forklift Simulation</title>
-    <style>
-        body { margin: 0; font-family: Arial, sans-serif; }
-        #menu { position: absolute; top: 20px; left: 20px; background: #fff; padding: 20px; }
-        label { display: block; margin: 10px 0; }
-        canvas { width: 100%; height: 100%; }
-    </style>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AGV Forklift Simulator - Warehouse</title>
+<link rel="stylesheet" href="css/style.css">
 </head>
 <body>
-    <div id="menu">
-        <h2>Konfigurasi Simulasi</h2>
-        <label>Ukuran Storage Area (P x L): 
-            <input type="number" id="areaLength" placeholder="Panjang (m)"> x 
-            <input type="number" id="areaWidth" placeholder="Lebar (m)">
-        </label>
-        <label>Dimensi AGV-Forklift (P x L x T): 
-            <input type="number" id="agvLength" placeholder="Panjang (m)"> x 
-            <input type="number" id="agvWidth" placeholder="Lebar (m)"> x 
-            <input type="number" id="agvHeight" placeholder="Tinggi (m)">
-        </label>
-        <label>Dimensi Palette (P x L): 
-            <input type="number" id="paletteLength" placeholder="Panjang (m)"> x 
-            <input type="number" id="paletteWidth" placeholder="Lebar (m)">
-        </label>
-        <label>Tinggi Box: 
-            <input type="number" id="boxHeight" placeholder="Tinggi (m)">
-        </label>
-        <label>Lebar Jalan: <input type="number" id="pathWidth" placeholder="Lebar (m)"></label>
-        <label>Jarak Antar Box: <input type="number" id="boxGap" placeholder="Jarak (m)"></label>
-        <button onclick="startSimulation()">Mulai Simulasi</button>
-    </div>
-    <div id="gameCanvas"></div>
+<div id="container"></div>
 
-    <script type="module" src="src/main.js"></script>
+<!-- ===== Form Parameter ===== -->
+<div id="setup">
+    <form id="setupForm" class="panel" autocomplete="off">
+        <div class="modal-head">
+            <div class="logo"></div>
+            <div>
+                <h2>Konfigurasi Simulasi</h2>
+                <p>Layout slot palet, jalan, dan batas gudang dibuat otomatis dari parameter di bawah.</p>
+            </div>
+        </div>
+        <div class="modal-body">
+            <fieldset>
+                <legend>Gudang</legend>
+                <div class="field stack"><label for="areaLength">Ukuran storage area (P &times; L)</label>
+                    <div class="inputs">
+                        <div class="unit"><input type="number" step="any" id="areaLength" value="30"><span>m</span></div><span class="x">&times;</span>
+                        <div class="unit"><input type="number" step="any" id="areaWidth" value="20"><span>m</span></div>
+                    </div></div>
+                <div class="field"><label for="pathWidth">Lebar jalan (aisle)</label><div class="unit"><input type="number" step="any" id="pathWidth" value="3.5"><span>m</span></div></div>
+                <div class="field"><label for="boxGap">Jarak antar box</label><div class="unit"><input type="number" step="any" id="boxGap" value="0.3"><span>m</span></div></div>
+                <div class="field"><label for="maxLevels">Tumpukan maksimum (1-9)</label><div class="unit"><input type="number" step="1" id="maxLevels" value="3"><span>lvl</span></div></div>
+                <div class="field"><label for="fillPercent">Isi awal gudang</label><div class="unit"><input type="number" step="any" id="fillPercent" value="55"><span>%</span></div></div>
+            </fieldset>
+            <div class="col">
+                <fieldset>
+                    <legend>AGV Forklift</legend>
+                    <div class="field stack"><label for="agvLength">Dimensi (P &times; L &times; T)</label>
+                        <div class="inputs">
+                            <div class="unit"><input type="number" step="any" id="agvLength" value="1.8"><span>m</span></div><span class="x">&times;</span>
+                            <div class="unit"><input type="number" step="any" id="agvWidth" value="1.0"><span>m</span></div><span class="x">&times;</span>
+                            <div class="unit"><input type="number" step="any" id="agvHeight" value="1.4"><span>m</span></div>
+                        </div></div>
+                    <div class="field"><label for="maxSpeed">Kecepatan maksimum</label><div class="unit"><input type="number" step="any" id="maxSpeed" value="1.5"><span>m/s</span></div></div>
+                </fieldset>
+                <fieldset>
+                    <legend>Palet &amp; Box</legend>
+                    <div class="field stack"><label for="paletteLength">Dimensi palet (P &times; L)</label>
+                        <div class="inputs">
+                            <div class="unit"><input type="number" step="any" id="paletteLength" value="1.2"><span>m</span></div><span class="x">&times;</span>
+                            <div class="unit"><input type="number" step="any" id="paletteWidth" value="0.8"><span>m</span></div>
+                        </div></div>
+                    <div class="field"><label for="palletHeight">Tinggi palet</label><div class="unit"><input type="number" step="any" id="palletHeight" value="0.15"><span>m</span></div></div>
+                    <div class="field"><label for="boxHeight">Tinggi box</label><div class="unit"><input type="number" step="any" id="boxHeight" value="0.9"><span>m</span></div></div>
+                </fieldset>
+            </div>
+        </div>
+        <div id="formMsg"></div>
+        <div class="modal-foot">
+            <small>Semua satuan dalam meter kecuali disebut lain.</small>
+            <button type="button" class="btn" id="btnResume" style="display:none">Lanjutkan</button>
+            <button type="submit" class="btn primary">Mulai Simulasi</button>
+        </div>
+    </form>
+</div>
+
+<!-- ===== Bar aplikasi ===== -->
+<div id="topbar">
+    <div class="brand"><div class="logo"></div>AGV FORKLIFT SIMULATOR <small>Warehouse</small></div>
+    <div class="sep"></div>
+    <span class="chip" id="simState"><span class="dot"></span><span id="simStateText">SIAGA</span></span>
+    <span id="simClock">T+00:00</span>
+    <span id="info"></span>
+    <div class="spacer"></div>
+    <button class="btn" id="btnCam">Kamera: Ikuti</button>
+    <button class="btn" id="btnHelp">Kontrol</button>
+    <button class="btn primary" id="btnSetup">Parameter</button>
+</div>
+
+<!-- ===== Kolom kanan: telemetri + peta ===== -->
+<div id="rightCol">
+    <div id="hud" class="panel">
+        <div class="sec">
+            <div class="cap"><span>Penggerak</span><span id="hDriveTag" class="tag ok">Normal</span></div>
+            <div class="big" id="hSpeed">0.00 <small>m/s</small></div>
+            <div class="bar"><div id="hSpeedBar"></div></div>
+            <div class="kv"><span>Kemudi</span><span class="val" id="hSteer">-</span></div>
+            <div class="kv"><span>Posisi</span><span class="val" id="hPos">-</span></div>
+            <div class="kv"><span>Slot di depan</span><span class="val" id="hAhead">-</span></div>
+            <div class="kv"><span>Stabilitas lateral</span><span id="hStab" class="tag ok">Aman</span></div>
+            <div class="bar"><div id="hStabBar"></div></div>
+        </div>
+        <div class="sec">
+            <div class="cap"><span>Garpu</span><span id="hLoadTag" class="tag dim">Kosong</span></div>
+            <div class="kv"><span>Tinggi</span><span class="val" id="hFork">-</span></div>
+            <div class="bar"><div id="hForkBar"></div></div>
+            <div class="kv"><span>Muatan</span><span class="val" id="hLoad">-</span></div>
+        </div>
+        <div class="sec">
+            <div class="cap"><span>Asisten docking</span></div>
+            <div id="assist"></div>
+        </div>
+    </div>
+    <div id="mapPanel" class="panel">
+        <div class="cap"><span>Peta gudang</span><span class="val" id="mapCursor"></span></div>
+        <canvas id="minimap"></canvas>
+        <div id="slotInfo"></div>
+    </div>
+</div>
+
+<!-- ===== Panel kontrol ===== -->
+<div id="help" class="panel">
+    <div class="cap" style="margin-bottom:6px">Kontrol</div>
+    <div class="grid">
+        <span><kbd>W</kbd> <kbd>S</kbd></span><span>Maju / mundur (atau <kbd>&uarr;</kbd> <kbd>&darr;</kbd>)</span>
+        <span><kbd>A</kbd> <kbd>D</kbd></span><span>Belok (atau <kbd>&larr;</kbd> <kbd>&rarr;</kbd>)</span>
+        <span><kbd>Spasi</kbd></span><span>Rem</span>
+        <span><kbd>Shift</kbd></span><span>Tahan untuk mode presisi</span>
+        <span><kbd>R</kbd> <kbd>F</kbd></span><span>Naik / turun garpu</span>
+        <span><kbd>1</kbd>-<kbd>9</kbd></span><span>Garpu otomatis ke level n</span>
+        <span><kbd>C</kbd></span><span>Kamera ikuti / bebas</span>
+    </div>
+    <p><b>Ambil:</b> tekan level (mis. <kbd>1</kbd>), luruskan sampai indikator &#10003;, maju sampai garpu masuk penuh, lalu <kbd>R</kbd>.</p>
+    <p><b>Letakkan:</b> posisikan muatan di atas lantai kosong atau tumpukan, <kbd>F</kbd> sampai terlepas, lalu mundur.</p>
+</div>
+<div id="toast" class="panel"></div>
+<div id="notice" class="panel"></div>
+
+<script>
+    // ES modules diblokir browser bila halaman dibuka dari file:// (klik dua kali).
+    if (location.protocol === 'file:') {
+        document.getElementById('formMsg').innerHTML = '<div class="err">&#10007; Aplikasi ini harus dijalankan lewat server lokal '
+            + '(mis. Live Server di VS Code), bukan dibuka langsung dari file. Lihat README.</div>';
+    }
+</script>
+<script type="importmap">
+{
+    "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.module.js",
+        "three/examples/jsm/": "https://cdn.jsdelivr.net/npm/three@0.128.0/examples/jsm/"
+    }
+}
+</script>
+<script type="module" src="js/main.js"></script>
 </body>
 </html>
