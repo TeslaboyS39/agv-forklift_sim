@@ -2,14 +2,19 @@
 // Tiap tugas dijalankan sebagai state machine:
 //   rencana rute -> jalan -> setel garpu -> masuk lurus -> angkat -> mundur -> turunkan ke posisi jalan
 //   -> rencana rute -> jalan -> naikkan muatan -> masuk lurus -> letakkan -> mundur -> rapikan garpu.
+// Baterai: bila SOC turun di bawah cfg.chargeAt, tugas yang belum membawa palet ditahan (status 'hold')
+// dan AGV ke charger terdekat; tugas yang sudah membawa palet diselesaikan dulu. Setelah SOC mencapai
+// cfg.resumeAt, tugas yang ditahan dilanjutkan. Tombol "ke charger" (requestCharge) mengecas sampai 100%.
 // Autopilot hanya mengisi S.ctrl (target kemudi & kecepatan) dan S.forkTarget; fisika tetap
 // memutuskan tabrakan, pengambilan, dan peletakan seperti mode manual.
-import { clamp } from './utils.js';
+import { clamp, fmtDuration } from './utils.js';
 import { MAST_T, TINE_T, MAX_STEER, DT } from './constants.js';
 import { angleDiffMod } from './geometry.js';
 import { planPath, centerOfAxle } from './planner.js';
 import { collectChain, effectiveCapacity } from './physics.js';
 import { stackAt, levelOf } from './address.js';
+import { tr } from './i18n.js';
+import { chargerAt, nearestCharger } from './battery.js';
 
 const DEG = Math.PI / 180;
 const PRE_GAP = 0.25;          // jarak ujung garpu / muatan ke muka slot saat siap masuk (m)
@@ -23,32 +28,22 @@ const PLAN_TRIES = [{ margin: 0.12, maxExpand: 60000 }, { margin: 0.05, maxExpan
 const ENTRY_GAP = 0.05;        // berhenti sejenak sebelum masuk untuk cek kelurusan (m)
 const ALIGN_LAT = 0.05, ALIGN_YAW = 2.5 * DEG, MAX_REALIGN = 3;
 const FINAL_GAP = 0.04;        // jarak muka mast ke muka palet saat garpu masuk penuh (m)
+const CHARGE_TOL = { lat: 0.08, alongMin: -0.3, alongMax: 0.3, yaw: 4 * DEG };   // parkir di charger
+const CHARGE_PRE = 1.2;        // pose pra-docking: sejauh ini dari titik parkir, sejajar dinding (m)
+const CHARGE_PRE_TOL = { lat: 0.05, alongMin: -0.25, alongMax: 0.1, yaw: 2.5 * DEG };
+const HOLDABLE = new Set(['plan-pick', 'go-pick', 'backoff-pick']);   // fase yang boleh ditahan untuk mengecas
 
-export const PHASE_TEXT = {
-    'plan-pick': 'Merencanakan rute ke asal',
-    'go-pick': 'Menuju asal',
-    'fork-pick': 'Menyetel tinggi garpu',
-    'insert-pick': 'Mendekati palet',
-    'realign-pick': 'Meluruskan posisi',
-    'enter-pick': 'Memasukkan garpu',
-    lift: 'Mengangkat',
-    'retract-pick': 'Mundur dari slot asal',
-    'lower-travel': 'Menurunkan muatan ke posisi jalan',
-    'plan-place': 'Merencanakan rute ke tujuan',
-    'go-place': 'Menuju tujuan',
-    'backoff-pick': 'Mundur dari rintangan',
-    'backoff-place': 'Mundur dari rintangan',
-    raise: 'Menaikkan muatan',
-    'insert-place': 'Mendekati slot tujuan',
-    'realign-place': 'Meluruskan posisi',
-    'enter-place': 'Masuk ke slot tujuan',
-    drop: 'Meletakkan',
-    'retract-place': 'Mundur dari slot tujuan',
-    park: 'Merapikan garpu',
-};
+// Teks fase untuk panel tugas: tr('phase.<nama fase>') (lihat i18n.js).
+export const phaseText = (phase) => tr(`phase.${phase}`);
 
 export function createAuto() {
-    return { running: false, queue: [], job: null, seq: 0, path: null, pathVer: 0 };
+    return {
+        running: false, queue: [], job: null, seq: 0, path: null, pathVer: 0,
+        charge: null,      // job mengecas aktif
+        held: null,        // job tugas yang ditahan selama mengecas
+        chargeReq: false,  // permintaan manual ke charger, dijalankan setelah tugas yang membawa palet selesai
+        charges: 0,        // jumlah sesi cas selesai
+    };
 }
 
 // ----------------------------------------------------------------------
@@ -59,21 +54,21 @@ const ADDR_RE = /^\s*([A-Za-z]+)\s*-?\s*(\d+)\s*(?:-\s*(\d+))?\s*$/;
 // "A-05-2", "a5-2", "B-07" -> { slot, level|null } atau { error }.
 export function parseAddress(S, text) {
     const m = ADDR_RE.exec(text || '');
-    if (!m) return { error: `Alamat "${text || ''}" tidak valid (contoh: A-05-2).` };
+    if (!m) return { error: tr('ap.badAddr', { text: text || '' }) };
     const lay = S.layout, label = m[1].toUpperCase(), bay = +m[2];
     const ri = lay.rows.findIndex((r) => r.label === label);
-    if (ri < 0 || bay < 1 || bay > lay.nx) return { error: `Slot ${label}-${m[2]} tidak ada di gudang ini.` };
+    if (ri < 0 || bay < 1 || bay > lay.nx) return { error: tr('ap.noSlot', { slot: `${label}-${m[2]}` }) };
     const level = m[3] ? +m[3] : null;
-    if (level !== null && (level < 1 || level > S.cfg.maxLevels)) return { error: `Level harus 1 sampai ${S.cfg.maxLevels}.` };
+    if (level !== null && (level < 1 || level > S.cfg.maxLevels)) return { error: tr('ap.badLevel', { max: S.cfg.maxLevels }) };
     return { slot: lay.slots[ri * lay.nx + bay - 1], level };
 }
 
 export function addTask(S, fromText, toText) {
     const from = parseAddress(S, fromText);
-    if (from.error) return { error: `Asal: ${from.error}` };
+    if (from.error) return { error: tr('ap.from', { msg: from.error }) };
     const to = parseAddress(S, toText);
-    if (to.error) return { error: `Tujuan: ${to.error}` };
-    if (from.slot === to.slot) return { error: 'Asal dan tujuan tidak boleh slot yang sama.' };
+    if (to.error) return { error: tr('ap.to', { msg: to.error }) };
+    if (from.slot === to.slot) return { error: tr('ap.same') };
     const A = S.auto;
     const fmt = (p) => p.slot.id + (p.level ? `-${p.level}` : '');
     const task = { id: ++A.seq, from, to, label: `${fmt(from)} → ${fmt(to)}`, status: 'wait', msg: '' };
@@ -83,41 +78,41 @@ export function addTask(S, fromText, toText) {
 
 export function removeTask(S, id) {
     const A = S.auto;
-    if (A.job && A.job.task.id === id) return false;
+    if ((A.job && A.job.task.id === id) || (A.held && A.held.task.id === id)) return false;
     A.queue = A.queue.filter((t) => t.id !== id);
     return true;
 }
 
-export const clearFinished = (S) => { S.auto.queue = S.auto.queue.filter((t) => t.status === 'wait' || t.status === 'run'); };
+export const clearFinished = (S) => { S.auto.queue = S.auto.queue.filter((t) => ['wait', 'run', 'hold'].includes(t.status)); };
 
 // Cek kelayakan tugas terhadap kondisi gudang saat ini (dipanggil saat tugas mulai).
 function resolveTask(S, t) {
     const d = S.dim, c = S.cfg;
     const pocket = d.pocketTop - TINE_T;
-    if (S.carried.length) return { error: 'AGV masih membawa muatan, letakkan dulu' };
+    if (S.carried.length) return { error: tr('ap.stillCarrying') };
 
     const src = stackAt(S, t.from.slot);
-    if (!src.length) return { error: `slot ${t.from.slot.id} kosong` };
+    if (!src.length) return { error: tr('ap.srcEmpty', { slot: t.from.slot.id }) };
     const L = t.from.level ? src.find((M) => levelOf(S, M.bottom) === t.from.level) : src[src.length - 1];
-    if (!L) return { error: `tidak ada palet di ${t.from.slot.id}-${t.from.level}` };
-    if (angleDiffMod(L.yaw, Math.PI / 2) > 4 * DEG) return { error: 'palet asal miring, ambil secara manual' };
+    if (!L) return { error: tr('ap.noPallet', { addr: `${t.from.slot.id}-${t.from.level}` }) };
+    if (angleDiffMod(L.yaw, Math.PI / 2) > 4 * DEG) return { error: tr('ap.srcSkewed') };
     const chain = collectChain(S, L);
     const mass = chain.reduce((m, M) => m + M.mass, 0);
     const pickFork = L.bottom + pocket + LIFT_CLEAR;
     const capPick = effectiveCapacity(S, d.pd / 2, pickFork);
-    if (mass > capPick) return { error: `beban ${Math.round(mass)} kg (${chain.length} palet) melebihi kapasitas ${Math.round(capPick)} kg` };
+    if (mass > capPick) return { error: tr('ap.overCap', { kg: Math.round(mass), n: chain.length, cap: Math.round(capPick) }) };
 
     const dst = stackAt(S, t.to.slot);
     const top = dst[dst.length - 1] || null;
     const level = top ? levelOf(S, top.bottom) + 1 : 1;
-    if (t.to.level && t.to.level !== level) return { error: `${t.to.slot.id}-${t.to.level} tidak bisa, palet akan berada di level ${level}` };
-    if (level + chain.length - 1 > c.maxLevels) return { error: `tumpukan ${t.to.slot.id} akan melebihi ${c.maxLevels} level` };
-    if (top && angleDiffMod(top.yaw, Math.PI / 2) > 4 * DEG) return { error: 'tumpukan tujuan miring' };
+    if (t.to.level && t.to.level !== level) return { error: tr('ap.wrongLevel', { addr: `${t.to.slot.id}-${t.to.level}`, lvl: level }) };
+    if (level + chain.length - 1 > c.maxLevels) return { error: tr('ap.overLevels', { slot: t.to.slot.id, max: c.maxLevels }) };
+    if (top && angleDiffMod(top.yaw, Math.PI / 2) > 4 * DEG) return { error: tr('ap.dstSkewed') };
     const h = top ? top.bottom + d.loadH : 0;
     const placeFork = h + LIFT_CLEAR + pocket;
-    if (placeFork > d.maxLift + 1e-6) return { error: `tujuan terlalu tinggi untuk garpu (maks ${d.maxLift.toFixed(2)} m)` };
+    if (placeFork > d.maxLift + 1e-6) return { error: tr('ap.tooHigh', { h: d.maxLift.toFixed(2) }) };
     const capPlace = effectiveCapacity(S, d.pd / 2, placeFork);
-    if (mass > capPlace) return { error: `kapasitas pada ketinggian ${placeFork.toFixed(2)} m hanya ${Math.round(capPlace)} kg` };
+    if (mass > capPlace) return { error: tr('ap.capAtHeight', { h: placeFork.toFixed(2), cap: Math.round(capPlace) }) };
 
     return {
         L, chain, mass, h,
@@ -270,8 +265,9 @@ function dock(S, J, T, fr, entry, final, lat, vIn) {
 // ----------------------------------------------------------------------
 export function startAuto(S) {
     const A = S.auto;
-    if (!A.job && !A.queue.some((t) => t.status === 'wait')) return false;
+    if (!A.job && !A.charge && !A.held && !A.queue.some((t) => t.status === 'wait')) return false;
     A.running = true;
+    if (A.charge && (A.charge.phase === 'go' || A.charge.phase === 'plan')) { A.charge.phase = 'plan'; A.charge.gen = null; }
     if (A.job) {
         // lanjut setelah jeda: rute lama mungkin tidak valid lagi
         const ph = A.job.phase;
@@ -289,7 +285,8 @@ export function pauseAuto(S) {
 
 export function cancelJob(S) {
     const A = S.auto;
-    if (A.job) { A.job.task.status = 'cancel'; A.job.task.msg = 'dibatalkan'; }
+    if (A.charge) { stopCharge(S); pauseAuto(S); return; }   // batal mengecas: tugas yang ditahan kembali (dijeda)
+    if (A.job) { A.job.task.status = 'cancel'; A.job.task.msg = tr('ap.cancelled'); }
     A.job = null;
     A.path = null; A.pathVer++;
     pauseAuto(S);
@@ -306,10 +303,139 @@ function fail(S, msg) {
     A.lastFail = { phase: A.job.phase, x: S.agv.x, z: S.agv.z, yaw: S.agv.yaw, forkY: S.agv.forkY, steer: S.agv.steer };
     t.status = 'fail';
     t.msg = msg;
-    S.notify(`Tugas ${t.label} gagal: ${msg}.`);
+    S.notify(tr('ap.failed', { label: t.label, msg }));
     A.job = null;
     setPath(S, null);
     pauseAuto(S);
+}
+
+// ----------------------------------------------------------------------
+// Mengecas
+// ----------------------------------------------------------------------
+
+// Tombol "ke charger". Mengembalikan pesan error, atau null bila diterima.
+export function requestCharge(S) {
+    const A = S.auto;
+    if (!S.chargers.length) return tr('bt.noCharger');
+    if (A.charge) return null;
+    if (A.job && S.carried.length) { A.chargeReq = true; S.notify(tr('bt.afterTask'), 'info'); return null; }
+    if (!A.job && S.carried.length) return tr('bt.placeFirst');
+    const wasRunning = A.running;
+    if (A.job) holdJob(S);
+    beginCharge(S, true, wasRunning);
+    A.running = true;
+    return null;
+}
+
+function holdJob(S) {
+    const A = S.auto, J = A.job;
+    J.phase = 'plan-pick';
+    J.gen = null; J.F = null; J.tryIdx = 0;
+    J.task.status = 'hold';
+    A.held = J;
+    A.job = null;
+    setPath(S, null);
+}
+
+function beginCharge(S, manual, resumeAuto = true) {
+    const A = S.auto, c = nearestCharger(S);
+    A.chargeReq = false;
+    A.charge = { c, manual, resumeAuto, target: manual ? 100 : S.cfg.resumeAt, phase: 'lower', gen: null, F: null, replans: 0, tryIdx: 0, side: 0, sides: 0 };
+    S.forkTarget = S.carried.length ? TRAVEL_LOAD - S.carried[0].dy : TRAVEL_EMPTY;
+    S.notify(tr(manual ? 'bt.goManual' : A.held ? 'bt.goLow' : 'bt.goLowIdle', { n: c.id, soc: S.batt.soc.toFixed(0) }), 'info');
+}
+
+// Akhiri job mengecas; tugas yang ditahan kembali menjadi job aktif.
+function stopCharge(S) {
+    const A = S.auto;
+    A.charge = null;
+    setPath(S, null);
+    if (A.held) { A.job = A.held; A.job.task.status = 'run'; A.held = null; }
+}
+
+function failCharge(S, msg) {
+    S.notify(tr('bt.chargeFail', { msg }));
+    stopCharge(S);
+    pauseAuto(S);
+}
+
+// Kerangka sumbu pose parkir charger (format sama dengan frame() slot).
+const parkFrame = (q) => ({ fx: Math.cos(q.yaw), fz: -Math.sin(q.yaw), rx: Math.sin(q.yaw), rz: Math.cos(q.yaw), yaw: q.yaw });
+
+function tickCharge(S, dt) {
+    const A = S.auto, C = A.charge, ctrl = S.ctrl, a = S.agv;
+    switch (C.phase) {
+        case 'lower':
+            ctrl.speed = 0;
+            if (S.forkTarget === null) C.phase = 'plan';
+            return;
+        case 'plan': {
+            ctrl.speed = 0;
+            if (Math.abs(a.v) > 0.005) return;
+            if (chargerAt(S) === C.c) { C.phase = 'charging'; return; }
+            if (!C.gen) {
+                // Dua tahap: rute ke pose pra-docking sejajar dinding, lalu masuk lurus (fase 'dock').
+                // Sisi pertama = sisi tempat AGV berada; bila gagal coba sisi lain, terakhir langsung ke titik parkir.
+                const q = C.c.park, fr = parkFrame(q);
+                if (!C.sides) C.side = (S.agv.x - q.x) * fr.fx + (S.agv.z - q.z) * fr.fz > 0 ? 1 : -1;
+                const pt = PLAN_TRIES[C.tryIdx];
+                C.gen = C.sides < 2
+                    ? planPath(S, poseOnAxis(q, fr, C.side * CHARGE_PRE), CHARGE_PRE_TOL, pt.margin, pt.maxExpand)
+                    : planPath(S, q, CHARGE_TOL, pt.margin, pt.maxExpand);
+            }
+            const t0 = performance.now();
+            let r;
+            do { r = C.gen.next(); } while (!r.done && performance.now() - t0 < 6);
+            if (!r.done) return;
+            C.gen = null;
+            if (r.value.error && C.tryIdx < PLAN_TRIES.length - 1) { C.tryIdx++; return; }
+            C.tryIdx = 0;
+            if (r.value.error && C.sides < 2) { C.sides++; C.side = -C.side; return; }
+            if (r.value.error) { failCharge(S, r.value.error); return; }
+            setPath(S, r.value.path);
+            C.F = makeFollower(r.value.path);
+            C.phase = 'go';
+            return;
+        }
+        case 'go': {
+            const res = followTick(S, C.F, dt);
+            if (res === 'replan' || res === 'stuck') {
+                ctrl.speed = 0;
+                if (++C.replans > MAX_REPLAN) { failCharge(S, tr('ap.cantFollow', { why: S.blockedBy || tr('ap.deviated') })); return; }
+                setPath(S, null);
+                C.phase = 'plan';
+            } else if (res === 'done') { setPath(S, null); C.phase = C.sides < 2 ? 'dock' : 'settle'; C.blockedT = 0; }
+            return;
+        }
+        case 'dock': {
+            // Masuk lurus sepanjang sumbu parkir, pelan, sampai pusat AGV di titik parkir
+            const fr = parkFrame(C.c.park);
+            if (lineTick(S, C.c.park, fr, 0, -C.side, 0.25)) C.phase = 'settle';
+            C.blockedT = S.blockedT > 0 ? C.blockedT + dt : 0;
+            if (C.blockedT > 1.0) { ctrl.speed = 0; C.phase = 'plan'; C.replans++; }
+            return;
+        }
+        case 'settle':
+            ctrl.speed = 0;
+            if (Math.abs(a.v) > 0.005) return;
+            if (chargerAt(S) === C.c) { C.phase = 'charging'; S.notify(tr('bt.docked', { n: C.c.id }), 'info'); return; }
+            if (++C.replans > MAX_REPLAN) { failCharge(S, tr('bt.notDocked')); return; }
+            C.sides = 0;
+            C.phase = 'plan';
+            return;
+        case 'charging':
+            ctrl.speed = 0;
+            if (chargerAt(S) !== C.c) { C.phase = 'plan'; C.sides = 0; return; }   // dipindah manual saat jeda
+            if (S.batt.soc >= C.target - 1e-6) {
+                A.charges++;
+                S.notify(tr('bt.charged', { soc: S.batt.soc.toFixed(0) }), 'info');
+                const pause = C.manual && !C.resumeAuto;
+                stopCharge(S);
+                if (pause) pauseAuto(S);
+            }
+            return;
+        default:
+    }
 }
 
 // Satu langkah autopilot; dipanggil tepat sebelum tiap langkah fisika.
@@ -319,29 +445,48 @@ export function tickAuto(S, dt = DT) {
     if (!S.ctrl) S.ctrl = { steer: S.agv.steer, speed: 0 };
     const ctrl = S.ctrl, a = S.agv, d = S.dim;
 
+    if (A.charge) { tickCharge(S, dt); return; }
+    const B = S.batt;
+    if (B && B.soc <= 0) { pauseAuto(S); S.notify(tr('bt.empty')); return; }
+    const low = B && B.soc < S.cfg.chargeAt;
+    if (low && !S.chargers.length && !A.warnedLow) { A.warnedLow = true; S.notify(tr('bt.lowNoCharger')); }
+    const canCharge = S.chargers.length > 0;
+    // Tugas yang belum membawa palet ditahan saat baterai lemah
+    if (A.job && low && canCharge && !S.carried.length && HOLDABLE.has(A.job.phase)) { holdJob(S); beginCharge(S, false); return; }
+    if (!A.job && A.held) { A.job = A.held; A.held = null; A.job.task.status = 'run'; }
+    if (!A.job && canCharge && (A.chargeReq || low)) { beginCharge(S, A.chargeReq); return; }
+
     if (!A.job) {
         const t = A.queue.find((x) => x.status === 'wait');
         if (!t) {
             pauseAuto(S);
-            S.notify('Semua tugas selesai.', 'info');
+            S.notify(tr('ap.allDone'), 'info');
             return;
         }
         const r = resolveTask(S, t);
         A.job = { task: t, phase: 'plan-pick', gen: null, F: null, replans: 0, blockedT: 0, ...r };
         t.status = 'run';
         t.msg = '';
+        t.elapsed = 0;   // s waktu simulasi, tanpa waktu merencanakan rute (bergantung kecepatan PC)
+        t.dist = 0;      // m jarak tempuh AGV
+        t.energy = 0;    // kWh energi baterai terpakai (tanpa waktu merencanakan rute)
         if (r.error) { fail(S, r.error); return; }
         t.label = `${r.srcAddr} → ${r.dstAddr}`;
         S.forkTarget = TRAVEL_EMPTY;
     }
     const J = A.job;
+    if (!J.phase.startsWith('plan')) {
+        J.task.elapsed += dt;
+        J.task.dist += Math.abs(a.v) * dt;
+        if (B) J.task.energy += B.drawW * dt / 3.6e6;
+    }
     const tipX = d.L / 2 + MAST_T + d.forkLen;
     const waitFork = () => S.forkTarget === null;
 
     // Terhalang terlalu lama saat manuver lurus -> gagal
     if ((J.phase.startsWith('insert') && J.sub !== 'back') || J.phase.startsWith('retract')) {
         J.blockedT = S.blockedT > 0 ? J.blockedT + dt : 0;
-        if (J.blockedT > 1.0) { fail(S, `terhalang (${S.blockedBy})`); return; }
+        if (J.blockedT > 1.0) { fail(S, tr('ap.blocked', { why: S.blockedBy })); return; }
     }
 
     switch (J.phase) {
@@ -355,8 +500,11 @@ export function tickAuto(S, dt = DT) {
                 const goal = pick
                     ? poseOnAxis(T, fr, -(d.pd / 2 + PRE_GAP + tipX))
                     : poseOnAxis(T, fr, -J.lx - (d.pd + PRE_GAP), -J.lz);
-                const tr = PLAN_TRIES[J.tryIdx || 0];
-                J.gen = planPath(S, goal, GOAL_TOL, tr.margin, tr.maxExpand);
+                const pt = PLAN_TRIES[J.tryIdx || 0];
+                J.gen = planPath(S, goal, GOAL_TOL, pt.margin, pt.maxExpand);
+                // mode rute yang dipakai tugas ini; 'mixed' bila diganti di tengah tugas
+                const mode = S.cfg.routeMode;
+                J.task.mode = !J.task.mode || J.task.mode === mode ? mode : 'mixed';
             }
             const t0 = performance.now();
             let r;
@@ -377,7 +525,7 @@ export function tickAuto(S, dt = DT) {
             const pick = J.phase === 'go-pick';
             if (res === 'replan' || res === 'stuck') {
                 ctrl.speed = 0;
-                if (++J.replans > MAX_REPLAN) { fail(S, `tidak bisa mengikuti rute (${S.blockedBy || 'menyimpang'})`); return; }
+                if (++J.replans > MAX_REPLAN) { fail(S, tr('ap.cantFollow', { why: S.blockedBy || tr('ap.deviated') })); return; }
                 setPath(S, null);
                 if (res === 'stuck') {
                     // menempel rintangan: mundur sedikit berlawanan arah gerak, lalu rencanakan ulang
@@ -413,7 +561,7 @@ export function tickAuto(S, dt = DT) {
         case 'lift':
             ctrl.speed = 0;
             if (!waitFork()) return;
-            if (!S.carried.length) { fail(S, `gagal mengangkat: ${S.lastNotice || 'garpu tidak masuk ke pocket'}`); return; }
+            if (!S.carried.length) { fail(S, tr('ap.liftFail', { why: S.lastNotice || tr('ap.noPocket') })); return; }
             J.lx = S.carried[0].lx;
             J.lz = S.carried[0].lz;
             J.dy = S.carried[0].dy;
@@ -446,7 +594,7 @@ export function tickAuto(S, dt = DT) {
         case 'drop':
             ctrl.speed = 0;
             if (!waitFork()) return;
-            if (S.carried.length) { fail(S, `gagal meletakkan: ${S.lastNotice || 'muatan tidak turun'}`); return; }
+            if (S.carried.length) { fail(S, tr('ap.placeFail', { why: S.lastNotice || tr('ap.notLowered') })); return; }
             J.phase = 'retract-place';
             return;
         case 'retract-place':
@@ -460,7 +608,7 @@ export function tickAuto(S, dt = DT) {
             if (!waitFork()) return;
             J.task.status = 'done';
             J.task.msg = '';
-            S.notify(`Tugas selesai: ${J.task.label}`, 'info');
+            S.notify(tr('ap.done', { label: J.task.label, time: fmtDuration(J.task.elapsed), dist: J.task.dist.toFixed(1) }), 'info');
             A.job = null;
             return;
         default:

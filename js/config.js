@@ -2,21 +2,22 @@
 import { $, clamp } from './utils.js';
 import { DECK_T, MAST_T, PALLET_MASS } from './constants.js';
 import { computeLayout } from './layout.js';
+import { tr } from './i18n.js';
+import { chargerProblem } from './chargers.js';
 
-// id input di form -> label untuk pesan error
-export const FIELDS = {
-    areaLength: 'Panjang area', areaWidth: 'Lebar area', pathWidth: 'Lebar jalan', boxGap: 'Jarak antar box',
-    maxLevels: 'Tumpukan maksimum', fillPercent: 'Isi awal gudang',
-    agvLength: 'Panjang AGV', agvWidth: 'Lebar AGV', agvHeight: 'Tinggi AGV', maxSpeed: 'Kecepatan maksimum',
-    agvMass: 'Berat AGV', capacity: 'Kapasitas angkat', loadCenter: 'Load center',
-    paletteLength: 'Panjang palet', paletteWidth: 'Lebar palet', palletHeight: 'Tinggi palet', boxHeight: 'Tinggi box',
-    boxMassMin: 'Berat box minimum', boxMassMax: 'Berat box maksimum',
-};
-const ZERO_OK = new Set(['boxGap', 'fillPercent', 'boxMassMin']);
+// id input di form; label untuk pesan error ada di i18n.js sebagai 'f.<id>'
+export const FIELDS = [
+    'areaLength', 'areaWidth', 'pathWidth', 'boxGap', 'maxLevels', 'fillPercent',
+    'agvLength', 'agvWidth', 'agvHeight', 'maxSpeed', 'agvMass', 'capacity', 'loadCenter',
+    'paletteLength', 'paletteWidth', 'palletHeight', 'boxHeight', 'boxMassMin', 'boxMassMax',
+    'battCapacity', 'battVoltage', 'battSoc', 'battSoh', 'chargePower', 'chargeAt', 'resumeAt',
+];
+const ZERO_OK = new Set(['boxGap', 'fillPercent', 'boxMassMin', 'battSoc', 'chargeAt']);
 
 export function readConfig() {
     const c = {};
-    for (const f in FIELDS) c[f] = parseFloat($(f).value);
+    for (const f of FIELDS) c[f] = parseFloat($(f).value);
+    c.routeMode = $('routeMode').value === 'strict' ? 'strict' : 'shortcut';   // rute autopilot, lihat planner.js:blockStorage
     return c;
 }
 
@@ -45,37 +46,49 @@ export function deriveDims(c) {
 // Mengembalikan { errors, warnings, layout }. Menormalkan maxLevels & fillPercent di c.
 export function validate(c) {
     const errors = [], warnings = [];
-    for (const f in FIELDS) {
+    for (const f of FIELDS) {
         const v = c[f];
-        if (!isFinite(v) || v < 0 || (v === 0 && !ZERO_OK.has(f))) errors.push(`${FIELDS[f]} harus berupa angka ${ZERO_OK.has(f) ? '>= 0' : 'positif'}.`);
+        if (!isFinite(v) || v < 0 || (v === 0 && !ZERO_OK.has(f))) errors.push(tr(ZERO_OK.has(f) ? 'v.mustNum0' : 'v.mustPos', { f: tr(`f.${f}`) }));
     }
     if (errors.length) return { errors, warnings };
     c.maxLevels = Math.round(c.maxLevels);
     c.fillPercent = Math.min(100, c.fillPercent);
-    if (c.maxLevels < 1 || c.maxLevels > 9) errors.push('Tumpukan maksimum harus 1 sampai 9.');
-    if (c.palletHeight < 0.1) errors.push('Tinggi palet minimal 0.10 m (perlu ruang pocket untuk garpu).');
-    if (c.agvHeight < 0.4) errors.push('Tinggi AGV minimal 0.4 m.');
-    if (c.agvWidth + 0.2 > c.pathWidth) errors.push('Lebar jalan harus minimal lebar AGV + 0.2 m.');
+    if (c.maxLevels < 1 || c.maxLevels > 9) errors.push(tr('v.levels'));
+    if (c.palletHeight < 0.1) errors.push(tr('v.palletH'));
+    if (c.agvHeight < 0.4) errors.push(tr('v.agvH'));
+    if (c.agvWidth + 0.2 > c.pathWidth) errors.push(tr('v.aisle'));
     const d = deriveDims(c);
     const totalLen = d.L + MAST_T + d.forkLen;
-    if (c.areaWidth < totalLen + 0.6) errors.push(`Lebar area terlalu kecil untuk AGV + garpu (butuh >= ${(totalLen + 0.6).toFixed(2)} m).`);
+    if (c.areaWidth < totalLen + 0.6) errors.push(tr('v.areaW', { need: (totalLen + 0.6).toFixed(2) }));
     const layout = computeLayout(c);
-    if (!layout.slots.length) errors.push('Area terlalu kecil: tidak ada slot palet yang muat dengan parameter ini.');
+    if (!layout.slots.length) errors.push(tr('v.noSlots'));
     const turnNeed = totalLen + 0.3;
-    if (c.pathWidth < turnNeed) warnings.push(`Lebar jalan < ${turnNeed.toFixed(2)} m (panjang AGV + garpu): belok 90&deg; masuk ke slot akan sulit.`);
+    if (c.pathWidth < turnNeed) warnings.push(tr('v.turn', { need: turnNeed.toFixed(2) }));
     // Mode otomatis: AGV + muatan harus bisa berputar di jalan (diagonal footprint + ruang aman)
     const autoNeed = Math.hypot(d.L + MAST_T + c.paletteLength + 0.05, d.W) + 0.2;
-    if (c.pathWidth >= turnNeed && c.pathWidth < autoNeed) warnings.push(`Lebar jalan < ${autoNeed.toFixed(2)} m: mode otomatis bisa gagal memutar AGV yang membawa palet.`);
-    if (c.boxGap < 0.1) warnings.push('Jarak antar box &lt; 0.1 m: sangat rapat, garpu mudah menabrak palet sebelah.');
-    if (d.W < c.paletteWidth * 0.5) warnings.push('AGV jauh lebih sempit dari palet: muatan bisa kurang stabil.');
+    if (c.pathWidth >= turnNeed && c.pathWidth < autoNeed) warnings.push(tr('v.autoTurn', { need: autoNeed.toFixed(2) }));
+    if (c.boxGap < 0.1) warnings.push(tr('v.gap'));
+    if (d.W < c.paletteWidth * 0.5) warnings.push(tr('v.narrow'));
 
     // Massa & kapasitas
-    if (c.boxMassMin > c.boxMassMax) errors.push('Berat box minimum tidak boleh lebih besar dari maksimum.');
+    if (c.boxMassMin > c.boxMassMax) errors.push(tr('v.massOrder'));
     const lc = c.paletteLength / 2;   // pusat beban palet saat garpu masuk penuh
     const capAtLc = c.capacity * Math.min(1, c.loadCenter / lc);
-    if (lc > c.loadCenter) warnings.push(`Pusat beban palet (${lc.toFixed(2)} m) melebihi load center rated (${c.loadCenter} m): kapasitas efektif turun ke ${Math.round(capAtLc)} kg.`);
+    if (lc > c.loadCenter) warnings.push(tr('v.lc', { lc: lc.toFixed(2), rated: c.loadCenter, cap: Math.round(capAtLc) }));
     const heaviest = PALLET_MASS + c.boxMassMax;
-    if (heaviest > capAtLc) warnings.push(`Palet terberat (${Math.round(heaviest)} kg) melebihi kapasitas efektif (${Math.round(capAtLc)} kg): sebagian palet tidak bisa diangkat.`);
-    else if (c.maxLevels > 1 && heaviest * c.maxLevels > capAtLc) warnings.push(`Tumpukan ${c.maxLevels} level bisa mencapai ${Math.round(heaviest * c.maxLevels)} kg (&gt; kapasitas ${Math.round(capAtLc)} kg): ambil dari level atas dulu.`);
+    if (heaviest > capAtLc) warnings.push(tr('v.heaviest', { kg: Math.round(heaviest), cap: Math.round(capAtLc) }));
+    else if (c.maxLevels > 1 && heaviest * c.maxLevels > capAtLc) warnings.push(tr('v.stack', { n: c.maxLevels, kg: Math.round(heaviest * c.maxLevels), cap: Math.round(capAtLc) }));
+    // Charging station (diatur di preview peta): harus menempel dinding di depan jalan, tidak bertumpuk
+    (c.chargers || []).forEach((ch, i) => {
+        const p = chargerProblem(ch, d, layout, c.chargers);
+        if (p) errors.push(tr(p === 'overlap' ? 'v.chargerOverlap' : 'v.chargerAisle', { n: i + 1 }));
+    });
+    if (!(c.chargers || []).length) warnings.push(tr('v.noCharger'));
+
+    // Baterai
+    for (const f of ['battSoc', 'battSoh', 'chargeAt', 'resumeAt']) if (c[f] > 100) errors.push(tr('v.pct', { f: tr(`f.${f}`) }));
+    if (c.battSoh < 50) errors.push(tr('v.soh'));
+    if (c.resumeAt <= c.chargeAt) errors.push(tr('v.resume'));
+    if (c.battSoc <= c.chargeAt) warnings.push(tr('v.socLow'));
     return { errors, warnings, layout };
 }

@@ -1,6 +1,7 @@
 // Kamera: posisi awal di belakang AGV dan mode ikuti (orbit tetap bisa dipakai).
 import * as THREE from 'three';
 import { $ } from './utils.js';
+import { tr } from './i18n.js';
 import { camera, controls } from './graphics.js';
 
 export function resetCamera(S) {
@@ -27,5 +28,10 @@ export function toggleFollow(S) {
     if (!S) return;
     S.follow = !S.follow;
     if (S.follow) S.lastFollow = new THREE.Vector3(S.agv.x, 0, S.agv.z);
-    $('btnCam').textContent = `Kamera: ${S.follow ? 'Ikuti' : 'Bebas'}`;
+    updateCamLabel(S);
+}
+
+export function updateCamLabel(S) {
+    $('btnCamText').textContent = tr(!S || S.follow ? 'top.camFollow' : 'top.camFree');
+    $('btnCam').classList.toggle('on', !S || Boolean(S.follow));
 }

@@ -4,6 +4,7 @@ import { TINE_T, MAST_T, ALIGN_TOL, MIN_INSERT } from './constants.js';
 import { obb, toWorld, obbOverlap, pointInObb, angleDiffMod } from './geometry.js';
 import { agvShapes, supportUnder, forkActive, effectiveCapacity, collectChain } from './physics.js';
 import { slotAt, addressAt } from './address.js';
+import { tr } from './i18n.js';
 
 function setTag(id, text, cls, title = '') {
     const el = $(id);
@@ -24,11 +25,11 @@ export function updateHud(S, keys) {
     // Penggerak
     $('hSpeed').innerHTML = `${a.v.toFixed(2)} <small>m/s</small>`;
     setBar('hSpeedBar', Math.abs(a.v) / S.cfg.maxSpeed, a.v < 0 ? 'var(--warn)' : 'var(--info)');
-    if (S.safetyT > 0) setTag('hDriveTag', 'Rem stabilitas', 'err');
-    else if (S.blockedT > 0) setTag('hDriveTag', 'Terhalang', 'warn', S.blockedBy);
-    else if (S.ctrl) setTag('hDriveTag', 'Otomatis', 'info');
-    else if (S.limited) setTag('hDriveTag', 'Dibatasi', 'warn', 'Kecepatan dibatasi karena garpu tinggi / membawa muatan');
-    else setTag('hDriveTag', 'Normal', 'ok');
+    if (S.safetyT > 0) setTag('hDriveTag', tr('drive.stabBrake'), 'err');
+    else if (S.blockedT > 0) setTag('hDriveTag', tr('drive.blocked'), 'warn', S.blockedBy);
+    else if (S.ctrl) setTag('hDriveTag', tr('drive.auto'), 'info');
+    else if (S.limited) setTag('hDriveTag', tr('drive.limited'), 'warn', tr('drive.limitedTip'));
+    else setTag('hDriveTag', tr('drive.normal'), 'ok');
     $('hSteer').textContent = `${(a.steer * DEG).toFixed(0)}°`;
     $('hPos').textContent = `X ${a.x.toFixed(2)}  Z ${a.z.toFixed(2)}  ${(((-a.yaw * DEG) % 360 + 360) % 360).toFixed(0)}°`;
     const ahead = slotAhead(S);
@@ -37,30 +38,31 @@ export function updateHud(S, keys) {
     // Garpu
     $('hFork').textContent = `${a.forkY.toFixed(3)} / ${d.maxLift.toFixed(2)} m`;
     setBar('hForkBar', a.forkY / d.maxLift, 'var(--accent)');
-    $('hLoad').textContent = S.carried.length ? `${S.carried.length} palet dari ${S.carriedFrom || 'luar slot'}` : '-';
+    $('hLoad').textContent = S.carried.length ? tr('load.fromAddr', { n: S.carried.length, addr: S.carriedFrom || tr('outside') }) : '-';
     // Kapasitas efektif: saat kosong dihitung pada load center rated
     const cap = effectiveCapacity(S, S.carried.length ? S.loadLC : S.cfg.loadCenter, a.forkY);
     const util = S.loadMass / cap;
     $('hMass').textContent = `${Math.round(S.loadMass)} / ${Math.round(cap)} kg`;
-    $('hMass').title = S.carried.length ? `Load center aktual ${S.loadLC.toFixed(2)} m` : '';
+    $('hMass').title = S.carried.length ? tr('load.lcTip', { lc: S.loadLC.toFixed(2) }) : '';
     setBar('hMassBar', util, util < 0.75 ? 'var(--ok)' : util < 0.95 ? 'var(--warn)' : 'var(--err)');
-    if (!S.carried.length) setTag('hLoadTag', 'Kosong', 'dim');
-    else if (util >= 0.95) setTag('hLoadTag', 'Batas kapasitas', 'err');
-    else if (util >= 0.75) setTag('hLoadTag', 'Beban berat', 'warn');
-    else setTag('hLoadTag', 'Membawa', 'info');
+    if (!S.carried.length) setTag('hLoadTag', tr('load.empty'), 'dim');
+    else if (util >= 0.95) setTag('hLoadTag', tr('load.limit'), 'err');
+    else if (util >= 0.75) setTag('hLoadTag', tr('load.heavy'), 'warn');
+    else setTag('hLoadTag', tr('load.carrying'), 'info');
 
     // Stabilitas
     const st = Math.min(1, S.stab / 0.8);
-    setTag('hStab', st < 0.6 ? 'Aman' : st < 1 ? 'Hati-hati' : 'Batas', st < 0.6 ? 'ok' : st < 1 ? 'warn' : 'err');
+    setTag('hStab', tr(st < 0.6 ? 'stab.safe' : st < 1 ? 'stab.caution' : 'stab.limit'), st < 0.6 ? 'ok' : st < 1 ? 'warn' : 'err');
     setBar('hStabBar', st, st < 0.6 ? 'var(--ok)' : st < 1 ? 'var(--warn)' : 'var(--err)');
 
     // Status di bar atas
     const moving = Math.abs(a.v) > 0.01 || forkActive(S, keys) || Boolean(S.ctrl);
     const alert = S.blockedT > 0 || S.safetyT > 0;
     $('simState').className = `chip ${alert ? 'alert' : moving ? 'ok' : ''}`;
-    $('simStateText').textContent = S.blockedT > 0 ? 'TERHALANG' : S.safetyT > 0 ? 'REM DARURAT' : S.ctrl ? 'OTOMATIS' : moving ? 'BERGERAK' : 'SIAGA';
+    $('simStateText').textContent = tr(S.blockedT > 0 ? 'state.blocked' : S.safetyT > 0 ? 'state.estop' : S.batt && S.batt.charging ? 'state.charging' : S.ctrl ? 'state.auto' : moving ? 'state.moving' : 'state.idle');
     const t = Math.floor(S.time);
-    $('simClock').textContent = `T+${String(Math.floor(t / 60)).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}`;
+    const p2 = (n) => String(n).padStart(2, '0');
+    $('simClock').textContent = `T+${p2(Math.floor(t / 3600))}:${p2(Math.floor(t / 60) % 60)}:${p2(t % 60)}`;
 
     $('assist').innerHTML = assistText(S);
 }
@@ -78,7 +80,7 @@ function slotAhead(S) {
 
 export function setInfo(S) {
     const lay = S.layout;
-    $('info').textContent = `${lay.slots.length} slot (${lay.rows.length} baris × ${lay.nx} bay) · ${S.loads.length} palet · angkat maks ${S.dim.maxLift.toFixed(2)} m`;
+    $('info').textContent = tr('top.info', { slots: lay.slots.length, rows: lay.rows.length, bays: lay.nx, loads: S.loads.length, lift: S.dim.maxLift.toFixed(2) });
 }
 
 const mark = (ok, okText, noText) => (ok ? `<span class="ok">&#10003; ${okText}</span>` : `<span class="no">&#10007; ${noText}</span>`);
@@ -91,9 +93,9 @@ function assistText(S) {
         const { h, sups } = supportUnder(S, bs.o);
         const stable = h === 0 || sups.some((L) => pointInObb(L.o, bs.x, bs.z));
         const dest = addressAt(S, bs.x, bs.z, h);
-        return `Membawa ${Math.round(S.loadMass)} kg. Akan diletakkan di: <b>${dest || 'luar slot'}</b><br>`
-            + `Jarak ke ${h > 0 ? 'tumpukan' : 'lantai'} di bawah: <b>${(bs.y0 - h).toFixed(2)} m</b><br>`
-            + `${mark(stable, 'posisi stabil untuk diletakkan', 'belum lurus di atas tumpukan')}<br>${S.ctrl ? 'Dikendalikan mode otomatis.' : 'Tekan <b>F</b> untuk meletakkan.'}`;
+        return `${tr('as.carrying', { kg: Math.round(S.loadMass), dest: dest || tr('outside') })}<br>`
+            + `${tr(h > 0 ? 'as.distStack' : 'as.distFloor', { d: (bs.y0 - h).toFixed(2) })}<br>`
+            + `${mark(stable, tr('as.stableOk'), tr('as.stableNo'))}<br>${tr(S.ctrl ? 'as.autoCtl' : 'as.pressF')}`;
     }
 
     // Cari palet terdekat di depan garpu
@@ -107,7 +109,7 @@ function assistText(S) {
         const dist = (L.x - a.x) * hx + (L.z - a.z) * hz;
         if (dist < bestDist) { bestDist = dist; best = L; }
     }
-    if (!best) return 'Tidak ada palet di depan garpu.';
+    if (!best) return tr('as.none');
 
     // Level tumpukan dengan pocket terdekat dari tinggi garpu saat ini
     const stack = S.loads.filter((L) => !L.carried && Math.hypot(L.x - best.x, L.z - best.z) < 0.05);
@@ -127,12 +129,14 @@ function assistText(S) {
     const chain = collectChain(S, lvl);
     const mass = chain.reduce((m, L) => m + L.mass, 0);
     const cap = effectiveCapacity(S, d.pd / 2, a.forkY);
-    return `Palet di depan: <b>${addressAt(S, lvl.x, lvl.z, lvl.bottom) || 'luar slot'}</b> (tumpukan ${stack.length})<br>`
-        + `${mark(mass <= cap, `beban ${Math.round(mass)} kg (${chain.length} palet)`, `beban ${Math.round(mass)} kg (${chain.length} palet) &gt; ${Math.round(cap)} kg`)}<br>`
-        + `${mark(ang < ALIGN_TOL * DEG, `sudut ${ang.toFixed(1)}°`, `sudut ${ang.toFixed(1)}°, luruskan`)}<br>`
-        + `${mark(Math.abs(lat) <= latTol, `samping ${Math.abs(lat).toFixed(2)} m`, `geser ${lat > 0 ? 'kanan' : 'kiri'} ${Math.abs(lat).toFixed(2)} m`)}<br>`
-        + `${mark(need === 0, 'tinggi garpu pas pocket', `${need > 0 ? 'naikkan' : 'turunkan'} ${Math.abs(need).toFixed(2)} m (tekan ${level})`)}<br>`
-        + `${mark(ins >= MIN_INSERT, `garpu masuk ${(ins * 100).toFixed(0)}%, tekan R`, `garpu masuk ${(ins * 100).toFixed(0)}%`)}`;
+    const mp = { kg: Math.round(mass), n: chain.length, cap: Math.round(cap) };
+    const a1 = { a: ang.toFixed(1) }, dl = { d: Math.abs(lat).toFixed(2) }, ip = { p: (ins * 100).toFixed(0) };
+    return `${tr('as.ahead', { addr: addressAt(S, lvl.x, lvl.z, lvl.bottom) || tr('outside'), n: stack.length })}<br>`
+        + `${mark(mass <= cap, tr('as.massOk', mp), tr('as.massNo', mp))}<br>`
+        + `${mark(ang < ALIGN_TOL * DEG, tr('as.angOk', a1), tr('as.angNo', a1))}<br>`
+        + `${mark(Math.abs(lat) <= latTol, tr('as.latOk', dl), tr(lat > 0 ? 'as.latRight' : 'as.latLeft', dl))}<br>`
+        + `${mark(need === 0, tr('as.hOk'), tr(need > 0 ? 'as.hUp' : 'as.hDown', { d: Math.abs(need).toFixed(2), lvl: level }))}<br>`
+        + `${mark(ins >= MIN_INSERT, tr('as.insOk', ip), tr('as.insNo', ip))}`;
 }
 
 let toastTimer = 0, lastToast = '', lastToastAt = 0;

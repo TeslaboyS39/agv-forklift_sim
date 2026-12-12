@@ -3,6 +3,8 @@
 // Tabrakan dicek dengan titik-titik sampel footprint (bodi, garpu/muatan) pada occupancy grid 2D.
 // Perencanaan berjalan bertahap (generator) supaya tidak membekukan tampilan.
 import { MAST_T, MAX_STEER } from './constants.js';
+import { tr } from './i18n.js';
+import { toWorld } from './geometry.js';
 
 const RES = 0.05;             // resolusi occupancy grid (m)
 const MARGIN = 0.05;          // jarak aman minimum ke palet / dinding (m)
@@ -16,7 +18,7 @@ const CHUNK = 150;            // ekspansi per giliran sebelum yield
 
 const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
 
-// Occupancy grid: 1 = dekat palet / dinding.
+// Occupancy grid: 1 = dekat palet / dinding (dan blok slot pada mode rute 'strict').
 export function buildOccupancy(S, margin = MARGIN) {
     const d = S.dim;
     const nx = Math.ceil(d.AL / RES), nz = Math.ceil(d.AW / RES);
@@ -26,8 +28,8 @@ export function buildOccupancy(S, margin = MARGIN) {
     for (let j = 0; j < nz; j++) {
         for (let i = 0; i < nx; i++) if (i < m || j < m || i >= nx - m || j >= nz - m) occ[j * nx + i] = 1;
     }
-    for (const L of S.loads) {
-        if (L.carried) continue;
+    const solids = [...S.loads.filter((L) => !L.carried), ...(S.obstacles || [])];   // palet + pile charger
+    for (const L of solids) {
         const o = L.o, hx = o.hx + margin, hz = o.hz + margin;
         const ex = hx * Math.abs(o.c) + hz * Math.abs(o.s), ez = hx * Math.abs(o.s) + hz * Math.abs(o.c);
         const i0 = Math.max(0, Math.floor((o.cx - ex - x0) / RES)), i1 = Math.min(nx - 1, Math.floor((o.cx + ex - x0) / RES));
@@ -40,7 +42,33 @@ export function buildOccupancy(S, margin = MARGIN) {
             }
         }
     }
+    if (S.cfg.routeMode === 'strict') blockStorage(S, occ, nx, nz, x0, z0, margin);
     return { occ, nx, nz, x0, z0 };
+}
+
+// Mode rute 'strict' (prioritas keselamatan): seluruh area slot, kosong maupun terisi, dianggap rintangan,
+// sehingga AGV hanya melintas di jalan (aisle) dan jalan silang. Celah antar slot dalam satu baris dan
+// antar baris yang saling membelakangi ikut ditutup; sisi muka slot (menghadap jalan) tidak diperlebar.
+// Slot yang sedang ditempati AGV (bodi/garpu/muatan) dikecualikan supaya AGV bisa keluar dari slot
+// setelah mengambil / meletakkan palet; masuk ke slot tetap ditangani docking di autopilot.
+function blockStorage(S, occ, nx, nz, x0, z0, margin) {
+    const d = S.dim, g = S.cfg.boxGap, a = S.agv;
+    const pts = [];
+    for (let s = -d.L / 2; s <= d.L / 2 + MAST_T + d.forkLen + 1e-9; s += 0.2) pts.push(toWorld(a.x, a.z, a.yaw, s, 0));
+    const clear = d.W / 2 + margin + 0.1;
+    const near = (sl) => pts.some(([x, z]) => Math.abs(x - sl.x) <= d.pw / 2 + clear && Math.abs(z - sl.z) <= d.pd / 2 + clear);
+    const fill = (xa, xb, za, zb) => {
+        const i0 = Math.max(0, Math.floor((xa - x0) / RES)), i1 = Math.min(nx - 1, Math.floor((xb - x0) / RES));
+        const j0 = Math.max(0, Math.floor((za - z0) / RES)), j1 = Math.min(nz - 1, Math.floor((zb - z0) / RES));
+        for (let j = j0; j <= j1; j++) occ.fill(1, j * nx + i0, j * nx + i1 + 1);
+    };
+    for (const sl of S.layout.slots) {
+        if (near(sl)) continue;
+        const back = g / 2 + margin;   // sisi belakang slot (menuju baris pasangannya)
+        const za = sl.face > 0 ? sl.z - d.pd / 2 - back : sl.z - d.pd / 2 - margin;
+        const zb = sl.face > 0 ? sl.z + d.pd / 2 + margin : sl.z + d.pd / 2 + back;
+        fill(sl.x - d.pw / 2 - g / 2 - margin, sl.x + d.pw / 2 + g / 2 + margin, za, zb);
+    }
 }
 
 // Titik sampel footprint AGV (relatif titik poros depan): tepi tiap persegi + garis tengahnya.
@@ -247,11 +275,11 @@ export function* planPath(S, goal, tol, margin = MARGIN, maxExpand = MAX_EXPAND)
     for (let a = tol.alongMin; a <= tol.alongMax + 1e-9 && !anyFree; a += 0.05) {
         anyFree = !collide(G.x + gfx * a, G.z + gfz * a, G.yaw);
     }
-    if (!anyFree) return { error: 'tidak ada ruang bebas di depan slot' };
+    if (!anyFree) return { error: tr('pl.noFree') };
 
     const hfun = heuristicGrid(S, grid, G.x, G.z);
     yield null;
-    if (!isFinite(hfun(start.x, start.z))) return { error: 'tidak ada jalur yang terhubung' };
+    if (!isFinite(hfun(start.x, start.z))) return { error: tr('pl.notConnected') };
 
     const isGoal = (x, z, yaw) => {
         if (Math.abs(wrap(yaw - G.yaw)) > tol.yaw) return false;
@@ -326,7 +354,7 @@ export function* planPath(S, goal, tol, margin = MARGIN, maxExpand = MAX_EXPAND)
         if (closed.has(key)) continue;
         closed.add(key);
         planStats.expanded = expanded + 1;
-        if (++expanded > maxExpand) return { error: 'pencarian rute melebihi batas' };
+        if (++expanded > maxExpand) return { error: tr('pl.limit') };
         if (expanded % CHUNK === 0) yield null;
 
         const shot = straightShot(n);
@@ -360,5 +388,5 @@ export function* planPath(S, goal, tol, margin = MARGIN, maxExpand = MAX_EXPAND)
             }
         }
     }
-    return { error: 'rute tidak ditemukan' };
+    return { error: tr('pl.notFound') };
 }

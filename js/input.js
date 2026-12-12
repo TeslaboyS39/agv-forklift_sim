@@ -1,6 +1,7 @@
 // Input keyboard. `keys` menyimpan tombol yang sedang ditekan (berdasarkan event.code).
 import { setForkLevel } from './physics.js';
 import { warn } from './hud.js';
+import { tr } from './i18n.js';
 
 export const keys = {};
 
@@ -25,7 +26,7 @@ export function initInput({ getSim, onToggleCamera, onManual }) {
         if (GAME_KEYS.has(e.code)) { keys[e.code] = true; e.preventDefault(); }
         if (e.code === 'KeyC' && !e.repeat) onToggleCamera();
         const m = /^Digit([1-9])$/.exec(e.code);
-        if (m && !setForkLevel(S, +m[1])) warn(`Level maksimum ${S.cfg.maxLevels}.`);
+        if (m && !setForkLevel(S, +m[1])) warn(tr('ph.maxLevel', { max: S.cfg.maxLevels }));
     });
     window.addEventListener('keyup', (e) => { keys[e.code] = false; });
     window.addEventListener('blur', clearKeys);

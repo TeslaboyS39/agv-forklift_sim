@@ -7,6 +7,8 @@ import { renderer, scene, sun } from './graphics.js';
 import { shadowAll, disposeGroup, makeConcreteTexture, makeHazardTexture } from './scene-utils.js';
 import { makeAgv } from './agv-model.js';
 import { settleLoad } from './physics.js';
+import { chargerGeom, PILE } from './chargers.js';
+import { createBattery } from './battery.js';
 
 let worldGroup = null;   // semua objek dunia, dibuang saat parameter diganti
 
@@ -26,7 +28,14 @@ export function buildWorld(cfg, layout) {
         events: [], carriedFrom: null, selected: null,
         loadMass: 0, loadLC: 0,   // massa total & load center muatan yang dibawa
         notify: () => {},
+        chargers: [], obstacles: [],   // charging station: geometri + pile sebagai rintangan statis
     };
+    (cfg.chargers || []).forEach((c, i) => {
+        const g = chargerGeom(c, d);
+        S.chargers.push({ ...c, ...g, id: i + 1 });
+        S.obstacles.push({ o: g.pile.o, h: PILE.height, kind: 'charger' });
+        buildCharger(g, i + 1);
+    });
 
     // Isi awal gudang: tiap slot terisi acak 1..maxLevels palet
     const yaw = Math.PI / 2;   // sisi panjang palet searah Z
@@ -37,10 +46,12 @@ export function buildWorld(cfg, layout) {
         for (let k = 0; k < n; k++) below = addLoad(S, s.x, s.z, yaw, k * d.loadH, below);
     }
 
-    // AGV di jalan silang kiri, menghadap +Z
+    // AGV mulai terparkir di charger pertama; tanpa charger: di jalan silang kiri, menghadap +Z
     S.parts = makeAgv(d);
     worldGroup.add(S.parts.group);
-    Object.assign(S.agv, { x: -d.AL / 2 + cfg.pathWidth / 2, z: -d.AW / 2 + d.L / 2 + 0.3, yaw: -Math.PI / 2 });
+    const home = S.chargers[0] ? S.chargers[0].park : { x: -d.AL / 2 + cfg.pathWidth / 2, z: -d.AW / 2 + d.L / 2 + 0.3, yaw: -Math.PI / 2 };
+    Object.assign(S.agv, { x: home.x, z: home.z, yaw: home.yaw });
+    S.batt = createBattery(cfg, S.agv.forkY);
 
     return S;
 }
@@ -193,6 +204,64 @@ function makeLoadAssets(d) {
         tapeMat: new THREE.MeshStandardMaterial({ color: 0x8f6d3e, roughness: 0.5 }),
         edgeMat: new THREE.LineBasicMaterial({ color: 0x6b4f2e }),
     };
+}
+
+// Charging station: pile di dinding (rangka abu, panel depan, layar & LED hijau, simbol petir),
+// marka parkir hijau di lantai, dan nomor charger di lantai.
+function buildCharger(g, n) {
+    const grp = new THREE.Group();
+    grp.position.set(g.pile.x, 0, g.pile.z);
+    grp.rotation.y = g.park.yaw;   // lokal +X = sepanjang dinding
+    // sgn: tanda lokal +Z relatif normal dinding, supaya panel depan menghadap ke dalam gudang
+    const [nx, nz] = g.normal;
+    const lz = [Math.sin(g.park.yaw), Math.cos(g.park.yaw)];
+    const sgn = lz[0] * nx + lz[1] * nz >= 0 ? 1 : -1;
+    const W = PILE.width, D = PILE.depth, H = PILE.height;
+    const body = new THREE.Mesh(new THREE.BoxGeometry(W, H, D), new THREE.MeshStandardMaterial({ color: 0x3a4048, roughness: 0.6, metalness: 0.3 }));
+    body.position.y = H / 2;
+    const panel = new THREE.Mesh(new THREE.BoxGeometry(W * 0.84, H * 0.7, 0.02), new THREE.MeshStandardMaterial({ color: 0xd9dde2, roughness: 0.5 }));
+    panel.position.set(0, H * 0.52, sgn * (D / 2 + 0.01));
+    const screen = new THREE.Mesh(new THREE.PlaneGeometry(W * 0.5, H * 0.14), new THREE.MeshStandardMaterial({ color: 0x0d2a14, emissive: 0x3fb950, emissiveIntensity: 0.6 }));
+    screen.position.set(0, H * 0.7, sgn * (D / 2 + 0.021));
+    if (sgn < 0) screen.rotation.y = Math.PI;
+    const led = new THREE.Mesh(new THREE.BoxGeometry(W * 0.9, 0.03, 0.03), new THREE.MeshStandardMaterial({ color: 0x3fb950, emissive: 0x3fb950, emissiveIntensity: 1.4 }));
+    led.position.set(0, H + 0.015, 0);
+    // simbol petir di panel
+    const c = document.createElement('canvas');
+    c.width = c.height = 128;
+    const x2 = c.getContext('2d');
+    x2.fillStyle = '#f2b01e';
+    x2.beginPath();
+    [[72, 8], [30, 70], [60, 70], [48, 120], [98, 52], [66, 52], [84, 8]].forEach(([px, py], i) => (i ? x2.lineTo(px, py) : x2.moveTo(px, py)));
+    x2.closePath();
+    x2.fill();
+    const bolt = new THREE.Mesh(new THREE.PlaneGeometry(0.22, 0.22), new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(c), transparent: true }));
+    bolt.position.set(0, H * 0.4, sgn * (D / 2 + 0.022));
+    if (sgn < 0) bolt.rotation.y = Math.PI;
+    grp.add(body, panel, screen, led, bolt);
+    shadowAll(grp);
+    worldGroup.add(grp);
+
+    // Marka parkir: garis hijau di sekeliling area parkir + nomor charger
+    const pts = [];
+    const cs = g.corners;
+    for (let i = 0; i < 4; i++) { const p = cs[i], q = cs[(i + 1) % 4]; pts.push(p[0], 0.007, p[1], q[0], 0.007, q[1]); }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+    worldGroup.add(new THREE.LineSegments(geo, new THREE.LineBasicMaterial({ color: 0x3fb950 })));
+    const lc = document.createElement('canvas');
+    lc.width = 256; lc.height = 64;
+    const lg = lc.getContext('2d');
+    lg.fillStyle = 'rgba(63,185,80,0.9)';
+    lg.font = '700 44px Consolas, monospace';
+    lg.textAlign = 'center';
+    lg.textBaseline = 'middle';
+    lg.fillText(`CHG ${n}`, 128, 34);
+    const label = new THREE.Mesh(new THREE.PlaneGeometry(1.0, 0.25), new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(lc), transparent: true, depthWrite: false }));
+    label.rotation.x = -Math.PI / 2;
+    label.rotation.z = g.park.yaw;
+    label.position.set(g.park.x, 0.008, g.park.z);
+    worldGroup.add(label);
 }
 
 // Satu muatan = palet (dek + 3 stringer) + box kardus.

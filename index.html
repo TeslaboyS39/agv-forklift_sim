@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="id">
+<html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -7,164 +7,267 @@
 <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
-<div id="container"></div>
+<!-- Teks bertanda data-i18n diisi oleh js/i18n.js; teks bawaan di sini hanya cadangan (Inggris). -->
+<div id="app">
+    <!-- ===== Bar aplikasi ===== -->
+    <header id="topbar">
+        <div class="brand"><div class="logo"></div><span>AGV Forklift Simulator</span></div>
+        <div class="sep"></div>
+        <span class="chip" id="simState"><span class="dot"></span><span id="simStateText">IDLE</span></span>
+        <span id="simClock">T+00:00:00</span>
+        <div class="sim-ctl">
+            <button class="icon-btn" id="btnPause" data-i18n-title="sim.pause"><svg viewBox="0 0 24 24"><path d="M7 5h4v14H7zM13 5h4v14h-4z" class="fill"/></svg></button>
+            <div class="seg" id="speedSeg" data-i18n-title="sim.speed"><button type="button" data-speed="1">1&times;</button><button type="button" data-speed="2">2&times;</button><button type="button" data-speed="5">5&times;</button><button type="button" data-speed="10">10&times;</button><button type="button" data-speed="20">20&times;</button><button type="button" data-speed="50">50&times;</button></div>
+        </div>
+        <div class="spacer"></div>
+        <span class="batt-chip" id="topBatt" data-i18n-title="bt.title"><span class="batt-icon"><span id="topBattFill"></span></span><span id="topBattText">--%</span><span class="bolt" id="topBattBolt"><svg viewBox="0 0 24 24"><path d="M13 2L4 14h7l-1 8 9-12h-7z" class="fill"/></svg></span></span>
+        <div class="lang-switch" data-i18n-title="top.lang"><button type="button" data-lang="en">EN</button><button type="button" data-lang="id">ID</button></div>
+    </header>
+
+    <div id="workspace">
+        <!-- ===== Icon rail ===== -->
+        <nav id="rail">
+            <button class="rail-btn" data-pane="tasks" data-i18n-title="task.title"><svg viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11"/><path d="M4 6l1 1 2-2M4 12l1 1 2-2M4 18l1 1 2-2"/></svg></button>
+            <button class="rail-btn" data-pane="energy" data-i18n-title="en.title"><svg viewBox="0 0 24 24"><rect x="3" y="7" width="16" height="10" rx="2"/><path d="M21 10v4"/><path d="M11 9l-2 3h4l-2 3"/></svg></button>
+            <button class="rail-btn" id="btnMap" data-i18n-title="hud.map"><svg viewBox="0 0 24 24"><path d="M3 6l6-2 6 2 6-2v14l-6 2-6-2-6 2z"/><path d="M9 4v14M15 6v14"/></svg></button>
+            <button class="rail-btn" data-pane="help" data-i18n-title="help.title"><svg viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/></svg></button>
+            <div class="spacer"></div>
+            <button class="rail-btn" id="btnSetup" data-i18n-title="top.params"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button>
+        </nav>
+
+        <!-- ===== Panel dock (satu pane aktif) ===== -->
+        <aside id="dock">
+            <section class="pane" id="pane-tasks">
+                <header class="pane-head"><span data-i18n="task.title">Automatic tasks</span><span id="autoTag" class="tag dim">Manual</span><button class="icon-btn sm dock-close" data-i18n-title="dock.hide"><svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg></button></header>
+                <div class="pane-body">
+                    <div class="task-form">
+                        <input id="taskFrom" placeholder="From: A-05-2" data-i18n-ph="task.fromPh" autocomplete="off" spellcheck="false">
+                        <span class="arrow">&rarr;</span>
+                        <input id="taskTo" placeholder="To: C-10" data-i18n-ph="task.toPh" autocomplete="off" spellcheck="false">
+                        <button class="btn" id="btnAddTask" data-i18n="task.add" data-i18n-title="task.addTip">Add</button>
+                    </div>
+                    <div id="taskMsg"></div>
+                    <div class="route-row"><span data-i18n="route.label">Route</span>
+                        <div class="seg" id="routeSeg"><button type="button" data-route="shortcut" data-i18n="route.shortcut" data-i18n-title="route.shortcutTip">Shortcut</button><button type="button" data-route="strict" data-i18n="route.strict" data-i18n-title="route.strictTip">Strict aisles</button></div>
+                    </div>
+                    <div class="task-foot">
+                        <button class="btn primary" id="btnAuto">Start auto</button>
+                        <button class="btn" id="btnCancelTask" data-i18n="task.cancel">Cancel</button>
+                        <button class="btn" id="btnClearTasks" data-i18n="task.clear" data-i18n-title="task.clearTip">Clear</button>
+                    </div>
+                    <div id="autoPhase"></div>
+                    <div class="sub-head" data-i18n="task.queue">Queue</div>
+                    <ol id="taskList"></ol>
+                    <div id="taskStats" data-i18n-title="task.statsTip"></div>
+                </div>
+            </section>
+
+            <section class="pane" id="pane-energy">
+                <header class="pane-head"><span data-i18n="en.title">Energy</span><span id="enTag" class="tag dim">-</span><button class="icon-btn sm dock-close" data-i18n-title="dock.hide"><svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg></button></header>
+                <div class="pane-body">
+                    <div class="soc-big"><span id="enSoc">--</span><small>%</small><span class="eta" id="enEta"></span></div>
+                    <div class="bar lg"><div id="enSocBar"></div><i class="mark" id="enMarkLow"></i><i class="mark resume" id="enMarkResume"></i></div>
+                    <button class="btn block" id="btnCharge" data-i18n="bt.goBtn">Go to charger</button>
+                    <div class="sub-head" data-i18n="en.battery">Battery</div>
+                    <div class="kv"><span data-i18n="en.soh">State of health (SOH)</span><span class="val" id="enSoh">-</span></div>
+                    <div class="kv"><span data-i18n="en.energy">Energy remaining</span><span class="val" id="enKwh">-</span></div>
+                    <div class="kv"><span data-i18n="en.power">Power</span><span class="val" id="enPower">-</span></div>
+                    <div class="kv"><span data-i18n="en.current">Current</span><span class="val" id="enCurrent">-</span></div>
+                    <div class="kv"><span data-i18n="en.avg">Average draw (60 s)</span><span class="val" id="enAvg">-</span></div>
+                    <div class="kv"><span data-i18n="en.efc">Equivalent full cycles</span><span class="val" id="enEfc">-</span></div>
+                    <div class="sub-head" data-i18n="en.policy">Charging policy</div>
+                    <div class="field"><label for="liveChargeAt" data-i18n="setup.chargeAt">Go to charger below</label><div class="unit"><input type="number" step="1" id="liveChargeAt"><span>%</span></div></div>
+                    <div class="field"><label for="liveResumeAt" data-i18n="setup.resumeAt">Resume work at</label><div class="unit"><input type="number" step="1" id="liveResumeAt"><span>%</span></div></div>
+                    <div id="enPolicyMsg"></div>
+                    <div class="sub-head" data-i18n="en.session">Session totals</div>
+                    <div class="kv"><span data-i18n="en.used">Energy used</span><span class="val" id="enUsed">-</span></div>
+                    <div class="kv"><span data-i18n="en.charged">Energy charged</span><span class="val" id="enCharged">-</span></div>
+                    <div class="kv"><span data-i18n="en.charges">Charging sessions</span><span class="val" id="enCharges">-</span></div>
+                    <div class="kv"><span data-i18n="en.chargeTime">Time on charger</span><span class="val" id="enChargeTime">-</span></div>
+                    <div class="kv"><span data-i18n="en.perTask">Energy per task (avg)</span><span class="val" id="enPerTask">-</span></div>
+                </div>
+            </section>
+
+            <section class="pane" id="pane-help">
+                <header class="pane-head"><span data-i18n="help.title">Controls</span><button class="icon-btn sm dock-close" data-i18n-title="dock.hide"><svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg></button></header>
+                <div class="pane-body help">
+                    <div class="grid">
+                        <span><kbd>W</kbd> <kbd>S</kbd></span><span data-i18n="help.drive"></span>
+                        <span><kbd>A</kbd> <kbd>D</kbd></span><span data-i18n="help.steer"></span>
+                        <span><kbd data-i18n="help.space">Space</kbd></span><span data-i18n="help.brake"></span>
+                        <span><kbd>Shift</kbd></span><span data-i18n="help.shift"></span>
+                        <span><kbd>R</kbd> <kbd>F</kbd></span><span data-i18n="help.fork"></span>
+                        <span><kbd>1</kbd>-<kbd>9</kbd></span><span data-i18n="help.level"></span>
+                        <span><kbd>C</kbd></span><span data-i18n="help.cam"></span>
+                    </div>
+                    <p data-i18n="help.pick"></p>
+                    <p data-i18n="help.place"></p>
+                    <p data-i18n="help.auto"></p>
+                </div>
+            </section>
+        </aside>
+
+        <!-- ===== Viewport 3D ===== -->
+        <main id="viewport">
+            <div id="container"></div>
+            <div class="vp-tools"><button class="tool-btn" id="btnCam"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg><span id="btnCamText">Follow</span></button></div>
+            <div id="viewCube"></div>
+            <div id="mapOverlay">
+                <header><span data-i18n="hud.map">Warehouse map</span><span class="val" id="mapCursor"></span><button class="icon-btn sm" id="btnMapClose" data-i18n-title="dock.hide">&times;</button></header>
+                <canvas id="minimap"></canvas>
+            </div>
+            <div id="toast"></div>
+            <div id="notice"></div>
+        </main>
+
+        <!-- ===== Inspector AGV ===== -->
+        <aside id="inspector">
+            <header class="insp-head"><span class="agv-name">AGV-01</span><span id="hDriveTag" class="tag ok">Normal</span></header>
+            <details open>
+                <summary data-i18n="hud.drive">Drive</summary>
+                <div class="kpis">
+                    <div class="kpi"><small data-i18n="hud.speed">Speed</small><b id="hSpeed">0.00 <small>m/s</small></b><div class="bar"><div id="hSpeedBar"></div></div></div>
+                    <div class="kpi"><small data-i18n="hud.battery">Battery</small><b id="hSoc">--<small>%</small></b><div class="bar"><div id="hSocBar"></div></div></div>
+                </div>
+                <div class="kv"><span data-i18n="hud.steer">Steering</span><span class="val" id="hSteer">-</span></div>
+                <div class="kv"><span data-i18n="hud.pos">Position</span><span class="val" id="hPos">-</span></div>
+                <div class="kv"><span data-i18n="hud.ahead">Slot ahead</span><span class="val" id="hAhead">-</span></div>
+                <div class="kv"><span data-i18n="hud.stab">Lateral stability</span><span id="hStab" class="tag ok">Safe</span></div>
+                <div class="bar"><div id="hStabBar"></div></div>
+                <div class="kv"><span data-i18n="en.power">Power</span><span class="val" id="hPower">-</span></div>
+            </details>
+            <details open>
+                <summary><span data-i18n="hud.fork">Forks</span><span id="hLoadTag" class="tag dim">Empty</span></summary>
+                <div class="kv"><span data-i18n="hud.height">Height</span><span class="val" id="hFork">-</span></div>
+                <div class="bar"><div id="hForkBar"></div></div>
+                <div class="kv"><span data-i18n="hud.load">Load</span><span class="val" id="hLoad">-</span></div>
+                <div class="kv"><span data-i18n="hud.mass">Load / capacity</span><span class="val" id="hMass">-</span></div>
+                <div class="bar"><div id="hMassBar"></div></div>
+            </details>
+            <details open>
+                <summary data-i18n="hud.assist">Docking assistant</summary>
+                <div id="assist"></div>
+            </details>
+            <details open>
+                <summary data-i18n="slot.title">Selected slot</summary>
+                <div id="slotInfo"></div>
+                <div id="slotActions">
+                    <button class="btn sm" id="btnSetFrom" data-i18n="slot.setFrom">Set as source</button>
+                    <button class="btn sm" id="btnSetTo" data-i18n="slot.setTo">Set as destination</button>
+                </div>
+            </details>
+        </aside>
+    </div>
+
+    <!-- ===== Status bar ===== -->
+    <footer id="statusbar">
+        <span id="info"></span>
+        <span class="sep"></span>
+        <span id="sbRoute"></span>
+        <span class="spacer"></span>
+        <span id="sbSpeed"></span>
+    </footer>
+</div>
 
 <!-- ===== Form Parameter ===== -->
+
+<!-- ===== Form Parameter ===== -->
+<!-- Teks bertanda data-i18n diisi oleh js/i18n.js; teks bawaan di sini hanya cadangan (Inggris). -->
 <div id="setup">
     <form id="setupForm" class="panel" autocomplete="off">
         <div class="modal-head">
             <div class="logo"></div>
             <div>
-                <h2>Konfigurasi Simulasi</h2>
-                <p>Layout slot palet, jalan, dan batas gudang dibuat otomatis dari parameter di bawah.</p>
+                <h2 data-i18n="setup.title">Simulation Setup</h2>
+                <p data-i18n="setup.desc">The pallet slot layout, aisles and warehouse bounds are generated from the parameters below.</p>
             </div>
+            <div class="lang-switch" data-i18n-title="top.lang"><button type="button" data-lang="en">EN</button><button type="button" data-lang="id">ID</button></div>
         </div>
         <div class="modal-body">
+            <div class="col">
             <fieldset>
-                <legend>Gudang</legend>
-                <div class="field stack"><label for="areaLength">Ukuran storage area (P &times; L)</label>
+                <legend data-i18n="setup.warehouse">Warehouse</legend>
+                <div class="field stack"><label for="areaLength" data-i18n="setup.area">Storage area (L &times; W)</label>
                     <div class="inputs">
                         <div class="unit"><input type="number" step="any" id="areaLength" value="30"><span>m</span></div><span class="x">&times;</span>
                         <div class="unit"><input type="number" step="any" id="areaWidth" value="20"><span>m</span></div>
                     </div></div>
-                <div class="field"><label for="pathWidth">Lebar jalan (aisle)</label><div class="unit"><input type="number" step="any" id="pathWidth" value="4"><span>m</span></div></div>
-                <div class="field"><label for="boxGap">Jarak antar box</label><div class="unit"><input type="number" step="any" id="boxGap" value="0.3"><span>m</span></div></div>
-                <div class="field"><label for="maxLevels">Tumpukan maksimum (1-9)</label><div class="unit"><input type="number" step="1" id="maxLevels" value="3"><span>lvl</span></div></div>
-                <div class="field"><label for="fillPercent">Isi awal gudang</label><div class="unit"><input type="number" step="any" id="fillPercent" value="55"><span>%</span></div></div>
+                <div class="field"><label for="pathWidth" data-i18n="setup.pathWidth">Aisle width</label><div class="unit"><input type="number" step="any" id="pathWidth" value="4"><span>m</span></div></div>
+                <div class="field"><label for="boxGap" data-i18n="setup.boxGap">Gap between boxes</label><div class="unit"><input type="number" step="any" id="boxGap" value="0.3"><span>m</span></div></div>
+                <div class="field"><label for="maxLevels" data-i18n="setup.maxLevels">Max stack height (1-9)</label><div class="unit"><input type="number" step="1" id="maxLevels" value="3"><span>lvl</span></div></div>
+                <div class="field"><label for="fillPercent" data-i18n="setup.fill">Initial fill</label><div class="unit"><input type="number" step="any" id="fillPercent" value="55"><span>%</span></div></div>
+                <div class="field stack"><label for="routeMode" data-i18n="setup.routeMode">Routing mode (auto)</label>
+                    <select id="routeMode">
+                        <option value="shortcut" data-i18n="route.shortcutLong">Shortcut: may cross empty slots (time)</option>
+                        <option value="strict" data-i18n="route.strictLong">Strict: aisles only (safety)</option>
+                    </select></div>
             </fieldset>
+            <fieldset>
+                <legend data-i18n="setup.battery">Battery &amp; Charging</legend>
+                <div class="field"><label for="battCapacity" data-i18n="setup.battCapacity">Capacity (nominal)</label><div class="unit"><input type="number" step="any" id="battCapacity" value="20"><span>kWh</span></div></div>
+                <div class="field"><label for="battVoltage" data-i18n="setup.battVoltage">Nominal voltage</label><div class="unit"><input type="number" step="any" id="battVoltage" value="48"><span>V</span></div></div>
+                <div class="field"><label for="battSoc" data-i18n="setup.battSoc">Initial SOC</label><div class="unit"><input type="number" step="any" id="battSoc" value="100"><span>%</span></div></div>
+                <div class="field"><label for="battSoh" data-i18n="setup.battSoh">State of health (SOH)</label><div class="unit"><input type="number" step="any" id="battSoh" value="100"><span>%</span></div></div>
+                <div class="field"><label for="chargePower" data-i18n="setup.chargePower">Charger power</label><div class="unit"><input type="number" step="any" id="chargePower" value="6"><span>kW</span></div></div>
+                <div class="field"><label for="chargeAt" data-i18n="setup.chargeAt">Go to charger below</label><div class="unit"><input type="number" step="any" id="chargeAt" value="25"><span>%</span></div></div>
+                <div class="field"><label for="resumeAt" data-i18n="setup.resumeAt">Resume work at</label><div class="unit"><input type="number" step="any" id="resumeAt" value="80"><span>%</span></div></div>
+            </fieldset>
+            </div>
             <div class="col">
                 <fieldset>
                     <legend>AGV Forklift</legend>
-                    <div class="field stack"><label for="agvLength">Dimensi (P &times; L &times; T)</label>
+                    <div class="field stack"><label for="agvLength" data-i18n="setup.agvDims">Dimensions (L &times; W &times; H)</label>
                         <div class="inputs">
                             <div class="unit"><input type="number" step="any" id="agvLength" value="1.8"><span>m</span></div><span class="x">&times;</span>
                             <div class="unit"><input type="number" step="any" id="agvWidth" value="1.0"><span>m</span></div><span class="x">&times;</span>
                             <div class="unit"><input type="number" step="any" id="agvHeight" value="1.4"><span>m</span></div>
                         </div></div>
-                    <div class="field"><label for="maxSpeed">Kecepatan maksimum</label><div class="unit"><input type="number" step="any" id="maxSpeed" value="1.5"><span>m/s</span></div></div>
-                    <div class="field"><label for="agvMass">Berat AGV (tanpa beban)</label><div class="unit"><input type="number" step="any" id="agvMass" value="2800"><span>kg</span></div></div>
-                    <div class="field"><label for="capacity">Kapasitas angkat (rated)</label><div class="unit"><input type="number" step="any" id="capacity" value="1500"><span>kg</span></div></div>
-                    <div class="field"><label for="loadCenter">Load center (rated)</label><div class="unit"><input type="number" step="any" id="loadCenter" value="0.6"><span>m</span></div></div>
+                    <div class="field"><label for="maxSpeed" data-i18n="setup.maxSpeed">Max speed</label><div class="unit"><input type="number" step="any" id="maxSpeed" value="1.5"><span>m/s</span></div></div>
+                    <div class="field"><label for="agvMass" data-i18n="setup.agvMass">AGV mass (unloaded)</label><div class="unit"><input type="number" step="any" id="agvMass" value="2800"><span>kg</span></div></div>
+                    <div class="field"><label for="capacity" data-i18n="setup.capacity">Lift capacity (rated)</label><div class="unit"><input type="number" step="any" id="capacity" value="1500"><span>kg</span></div></div>
+                    <div class="field"><label for="loadCenter" data-i18n="setup.loadCenter">Load center (rated)</label><div class="unit"><input type="number" step="any" id="loadCenter" value="0.6"><span>m</span></div></div>
                 </fieldset>
                 <fieldset>
-                    <legend>Palet &amp; Box</legend>
-                    <div class="field stack"><label for="paletteLength">Dimensi palet (P &times; L)</label>
+                    <legend data-i18n="setup.pallet">Pallet &amp; Box</legend>
+                    <div class="field stack"><label for="paletteLength" data-i18n="setup.palletDims">Pallet size (L &times; W)</label>
                         <div class="inputs">
                             <div class="unit"><input type="number" step="any" id="paletteLength" value="1.2"><span>m</span></div><span class="x">&times;</span>
                             <div class="unit"><input type="number" step="any" id="paletteWidth" value="0.8"><span>m</span></div>
                         </div></div>
-                    <div class="field"><label for="palletHeight">Tinggi palet</label><div class="unit"><input type="number" step="any" id="palletHeight" value="0.15"><span>m</span></div></div>
-                    <div class="field"><label for="boxHeight">Tinggi box</label><div class="unit"><input type="number" step="any" id="boxHeight" value="0.9"><span>m</span></div></div>
-                    <div class="field stack"><label for="boxMassMin">Berat box (min &ndash; maks, acak per box)</label>
+                    <div class="field"><label for="palletHeight" data-i18n="setup.palletHeight">Pallet height</label><div class="unit"><input type="number" step="any" id="palletHeight" value="0.15"><span>m</span></div></div>
+                    <div class="field"><label for="boxHeight" data-i18n="setup.boxHeight">Box height</label><div class="unit"><input type="number" step="any" id="boxHeight" value="0.9"><span>m</span></div></div>
+                    <div class="field stack"><label for="boxMassMin" data-i18n="setup.boxMass">Box mass (min &ndash; max, random per box)</label>
                         <div class="inputs">
                             <div class="unit"><input type="number" step="any" id="boxMassMin" value="150"><span>kg</span></div><span class="x">&ndash;</span>
                             <div class="unit"><input type="number" step="any" id="boxMassMax" value="500"><span>kg</span></div>
                         </div></div>
                 </fieldset>
             </div>
+            <fieldset class="preview">
+                <legend data-i18n="preview.title">Layout preview</legend>
+                <canvas id="previewMap"></canvas>
+                <div class="preview-info"><span id="previewInfo"></span><span id="previewFlash"></span></div>
+                <div class="preview-cap"><span data-i18n="ch.title">Charging stations</span><small data-i18n="ch.hint">Click near a wall next to an aisle to add; click a station to remove.</small></div>
+                <ul id="chargerList"></ul>
+                <div id="previewMsg"></div>
+            </fieldset>
         </div>
         <div id="formMsg"></div>
         <div class="modal-foot">
-            <small>Semua satuan dalam meter kecuali disebut lain.</small>
-            <button type="button" class="btn" id="btnResume" style="display:none">Lanjutkan</button>
-            <button type="submit" class="btn primary">Mulai Simulasi</button>
+            <small data-i18n="setup.units">All sizes in meters unless stated otherwise.</small>
+            <button type="button" class="btn" id="btnResume" style="display:none" data-i18n="setup.resume">Resume</button>
+            <button type="submit" class="btn primary" data-i18n="setup.start">Start Simulation</button>
         </div>
     </form>
 </div>
 
-<!-- ===== Bar aplikasi ===== -->
-<div id="topbar">
-    <div class="brand"><div class="logo"></div>AGV FORKLIFT SIMULATOR <small>Warehouse</small></div>
-    <div class="sep"></div>
-    <span class="chip" id="simState"><span class="dot"></span><span id="simStateText">SIAGA</span></span>
-    <span id="simClock">T+00:00</span>
-    <span id="info"></span>
-    <div class="spacer"></div>
-    <button class="btn" id="btnCam">Kamera: Ikuti</button>
-    <button class="btn" id="btnHelp">Kontrol</button>
-    <button class="btn primary" id="btnSetup">Parameter</button>
-</div>
-
-<!-- ===== Kolom kanan: telemetri + peta ===== -->
-<div id="rightCol">
-    <div id="hud" class="panel">
-        <div class="sec">
-            <div class="cap"><span>Penggerak</span><span id="hDriveTag" class="tag ok">Normal</span></div>
-            <div class="big" id="hSpeed">0.00 <small>m/s</small></div>
-            <div class="bar"><div id="hSpeedBar"></div></div>
-            <div class="kv"><span>Kemudi</span><span class="val" id="hSteer">-</span></div>
-            <div class="kv"><span>Posisi</span><span class="val" id="hPos">-</span></div>
-            <div class="kv"><span>Slot di depan</span><span class="val" id="hAhead">-</span></div>
-            <div class="kv"><span>Stabilitas lateral</span><span id="hStab" class="tag ok">Aman</span></div>
-            <div class="bar"><div id="hStabBar"></div></div>
-        </div>
-        <div class="sec">
-            <div class="cap"><span>Garpu</span><span id="hLoadTag" class="tag dim">Kosong</span></div>
-            <div class="kv"><span>Tinggi</span><span class="val" id="hFork">-</span></div>
-            <div class="bar"><div id="hForkBar"></div></div>
-            <div class="kv"><span>Muatan</span><span class="val" id="hLoad">-</span></div>
-            <div class="kv"><span>Beban / kapasitas</span><span class="val" id="hMass">-</span></div>
-            <div class="bar"><div id="hMassBar"></div></div>
-        </div>
-        <div class="sec">
-            <div class="cap"><span>Asisten docking</span></div>
-            <div id="assist"></div>
-        </div>
-    </div>
-    <div id="mapPanel" class="panel">
-        <div class="cap"><span>Peta gudang</span><span class="val" id="mapCursor"></span></div>
-        <canvas id="minimap"></canvas>
-        <div id="slotInfo"></div>
-        <div id="slotActions">
-            <button class="btn sm" id="btnSetFrom">Jadikan asal</button>
-            <button class="btn sm" id="btnSetTo">Jadikan tujuan</button>
-        </div>
-    </div>
-</div>
-
-<!-- ===== Tugas otomatis ===== -->
-<div id="taskPanel" class="panel">
-    <div class="cap"><span>Tugas otomatis</span><span id="autoTag" class="tag dim">Manual</span></div>
-    <div class="task-form">
-        <input id="taskFrom" placeholder="Dari: A-05-2" autocomplete="off" spellcheck="false">
-        <span class="arrow">&rarr;</span>
-        <input id="taskTo" placeholder="Ke: C-10" autocomplete="off" spellcheck="false">
-        <button class="btn" id="btnAddTask" title="Tambah ke antrian">Tambah</button>
-    </div>
-    <div id="taskMsg"></div>
-    <ol id="taskList"></ol>
-    <div id="autoPhase"></div>
-    <div class="task-foot">
-        <button class="btn primary" id="btnAuto">Mulai otomatis</button>
-        <button class="btn" id="btnCancelTask">Batalkan</button>
-        <button class="btn" id="btnClearTasks" title="Hapus tugas yang sudah selesai/gagal">Bersihkan</button>
-    </div>
-</div>
-
-<!-- ===== Panel kontrol ===== -->
-<div id="help" class="panel">
-    <div class="cap" style="margin-bottom:6px">Kontrol</div>
-    <div class="grid">
-        <span><kbd>W</kbd> <kbd>S</kbd></span><span>Maju / mundur (atau <kbd>&uarr;</kbd> <kbd>&darr;</kbd>)</span>
-        <span><kbd>A</kbd> <kbd>D</kbd></span><span>Belok (atau <kbd>&larr;</kbd> <kbd>&rarr;</kbd>)</span>
-        <span><kbd>Spasi</kbd></span><span>Rem</span>
-        <span><kbd>Shift</kbd></span><span>Tahan untuk mode presisi</span>
-        <span><kbd>R</kbd> <kbd>F</kbd></span><span>Naik / turun garpu</span>
-        <span><kbd>1</kbd>-<kbd>9</kbd></span><span>Garpu otomatis ke level n</span>
-        <span><kbd>C</kbd></span><span>Kamera ikuti / bebas</span>
-    </div>
-    <p><b>Ambil:</b> tekan level (mis. <kbd>1</kbd>), luruskan sampai indikator &#10003;, maju sampai garpu masuk penuh, lalu <kbd>R</kbd>.</p>
-    <p><b>Letakkan:</b> posisikan muatan di atas lantai kosong atau tumpukan, <kbd>F</kbd> sampai terlepas, lalu mundur.</p>
-    <p><b>Otomatis:</b> isi Dari/Ke di panel <i>Tugas otomatis</i> (atau klik slot lalu <i>Jadikan asal/tujuan</i>), tekan <b>Mulai otomatis</b>. Menekan tombol kemudi menjeda mode otomatis.</p>
-</div>
-<div id="toast" class="panel"></div>
-<div id="notice" class="panel"></div>
-
 <script>
     // ES modules diblokir browser bila halaman dibuka dari file:// (klik dua kali).
     if (location.protocol === 'file:') {
-        document.getElementById('formMsg').innerHTML = '<div class="err">&#10007; Aplikasi ini harus dijalankan lewat server lokal '
-            + '(mis. Live Server di VS Code), bukan dibuka langsung dari file. Lihat README.</div>';
+        const id = localStorage.getItem('agvSim.lang') === 'id';
+        document.getElementById('formMsg').innerHTML = '<div class="err">&#10007; ' + (id
+            ? 'Aplikasi ini harus dijalankan lewat server lokal (mis. Live Server di VS Code), bukan dibuka langsung dari file. Lihat README.'
+            : 'This app must be served by a local server (e.g. Live Server in VS Code), not opened directly from the file. See README.') + '</div>';
     }
 </script>
 <script type="importmap">

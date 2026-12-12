@@ -4,6 +4,7 @@ import { $ } from './utils.js';
 import { camera, renderer, scene } from './graphics.js';
 import { disposeGroup } from './scene-utils.js';
 import { slotAt, stackAt, levelOf } from './address.js';
+import { tr } from './i18n.js';
 
 let marker = null;
 let pulse = 0;
@@ -74,7 +75,7 @@ export function updateSlotInfo(S) {
     const el = $('slotInfo');
     const slot = S.selected;
     if (!slot) {
-        el.innerHTML = '<span class="hint">Klik slot di peta atau di scene untuk melihat alamat dan isinya.</span>';
+        el.innerHTML = `<span class="hint">${tr('slot.hint')}</span>`;
         return;
     }
     const stack = stackAt(S, slot);
@@ -83,13 +84,13 @@ export function updateSlotInfo(S) {
     let rows = '';
     for (let lv = max; lv >= 1; lv--) {
         const L = byLevel.get(lv);
-        rows += `<div class="lvl${L ? ' on' : ''}"><span>${slot.id}-${lv}</span><span>${L ? `${Math.round(L.mass)} kg` : 'kosong'}</span></div>`;
+        rows += `<div class="lvl${L ? ' on' : ''}"><span>${slot.id}-${lv}</span><span>${L ? `${Math.round(L.mass)} kg` : tr('slot.empty')}</span></div>`;
     }
     const total = stack.reduce((m, L) => m + L.mass, 0);
     const dist = Math.hypot(slot.x - S.agv.x, slot.z - S.agv.z);
     el.innerHTML = `<div class="slot-head"><span class="addr">${slot.id}</span>`
-        + `<span class="tag ${stack.length ? 'info' : 'dim'}">${stack.length ? `${stack.length}/${max} level` : 'Kosong'}</span></div>`
+        + `<span class="tag ${stack.length ? 'info' : 'dim'}">${stack.length ? tr('slot.levels', { n: stack.length, max }) : tr('slot.emptyTag')}</span></div>`
         + rows
-        + (stack.length ? `<div class="kv"><span>Berat tumpukan</span><span class="val">${Math.round(total)} kg</span></div>` : '')
-        + `<div class="kv"><span>Jarak dari AGV</span><span class="val">${dist.toFixed(1)} m</span></div>`;
+        + (stack.length ? `<div class="kv"><span>${tr('slot.stackMass')}</span><span class="val">${Math.round(total)} kg</span></div>` : '')
+        + `<div class="kv"><span>${tr('slot.dist')}</span><span class="val">${dist.toFixed(1)} m</span></div>`;
 }

@@ -9,6 +9,7 @@ import {
     DERATE_FROM, DERATE_PER_M, LIFT_LOADED_DROP,
 } from './constants.js';
 import { obb, toWorld, obbOverlap, pointInObb, angleDiffMod } from './geometry.js';
+import { tr } from './i18n.js';
 
 // Perbarui footprint tabrakan muatan setelah posisinya berubah.
 export function settleLoad(S, L) {
@@ -49,20 +50,26 @@ const yOver = (s, y0, y1) => s.y1 > y0 + EPS && s.y0 < y1 - EPS;
 export function findCollision(S, p, forkY) {
     const d = S.dim;
     const sh = agvShapes(S, p, forkY);
-    if (!inBounds(S, sh.body.o)) return 'bodi vs dinding';
-    for (const t of sh.tines) if (!inBounds(S, t.o)) return 'garpu vs dinding';
-    for (const c of sh.carried) if (!inBounds(S, c.o)) return 'muatan vs dinding';
+    if (!inBounds(S, sh.body.o)) return tr('col.bodyWall');
+    for (const t of sh.tines) if (!inBounds(S, t.o)) return tr('col.forkWall');
+    for (const c of sh.carried) if (!inBounds(S, c.o)) return tr('col.loadWall');
+    // Rintangan statis (pile charging station): padat dari lantai sampai tingginya
+    for (const ob of S.obstacles || []) {
+        if (yOver(sh.body, 0, ob.h) && obbOverlap(sh.body.o, ob.o)) return tr('col.bodyCharger');
+        for (const t of sh.tines) if (yOver(t, 0, ob.h) && obbOverlap(t.o, ob.o)) return tr('col.forkCharger');
+        for (const c of sh.carried) if (yOver(c, 0, ob.h) && obbOverlap(c.o, ob.o)) return tr('col.loadCharger');
+    }
     for (const L of S.loads) {
         if (L.carried) continue;
         const ly0 = L.bottom, ly1 = L.bottom + d.loadH;
-        if (yOver(sh.body, ly0, ly1) && obbOverlap(sh.body.o, L.o)) return 'bodi vs palet';
+        if (yOver(sh.body, ly0, ly1) && obbOverlap(sh.body.o, L.o)) return tr('col.bodyPallet');
         for (const t of sh.tines) {
             if (!obbOverlap(t.o, L.o)) continue;
             // Garpu sejajar boleh masuk ke pocket (di bawah dek atas); selain itu palet padat.
             const solid0 = angleDiffMod(p.yaw, L.yaw) < ALIGN_TOL ? ly0 + d.pocketTop : ly0;
-            if (t.y1 > solid0 + EPS && t.y0 < ly1 - EPS) return 'garpu vs palet';
+            if (t.y1 > solid0 + EPS && t.y0 < ly1 - EPS) return tr('col.forkPallet');
         }
-        for (const c of sh.carried) if (yOver(c, ly0, ly1) && obbOverlap(c.o, L.o)) return 'muatan vs palet';
+        for (const c of sh.carried) if (yOver(c, ly0, ly1) && obbOverlap(c.o, L.o)) return tr('col.loadPallet');
     }
     return null;
 }
@@ -140,7 +147,9 @@ function stepDrive(S, keys, dt) {
 
     // Batas kecepatan: turun saat garpu tinggi / membawa muatan (fitur keselamatan AGV)
     const liftFrac = clamp((a.forkY - 0.3) / Math.max(0.05, d.maxLift - 0.3), 0, 1);
-    const vmax = S.cfg.maxSpeed * (1 - 0.7 * liftFrac) * (S.carried.length ? 0.8 : 1) * prec;
+    // Baterai lemah (BMS): mode limp di bawah 5%, berhenti di 0% (lihat battery.js)
+    const batt = S.batt ? S.batt.speedFactor : 1;
+    const vmax = S.cfg.maxSpeed * (1 - 0.7 * liftFrac) * (S.carried.length ? 0.8 : 1) * prec * batt;
     const vrev = vmax * 0.5;
     S.limited = vmax < S.cfg.maxSpeed * 0.99;
 
@@ -174,7 +183,7 @@ function stepDrive(S, keys, dt) {
 
     const hit = findCollision(S, p, a.forkY);
     if (hit) {
-        if (Math.abs(v) > 0.3) S.notify(`Tabrakan: ${hit}!`);
+        if (Math.abs(v) > 0.3) S.notify(tr('ph.collision', { what: hit }));
         a.v = 0;
         S.blockedT = 0.3; S.blockedBy = hit;
         return;
@@ -186,7 +195,7 @@ function stepDrive(S, keys, dt) {
 function forkVelocity(S, keys) {
     const prec = precise(keys) ? PRECISION : 1;
     // Naik lebih lambat saat berbeban; turun tidak terpengaruh
-    const upSpeed = LIFT_SPEED * (1 - LIFT_LOADED_DROP * clamp(S.loadMass / S.cfg.capacity, 0, 1));
+    const upSpeed = LIFT_SPEED * (1 - LIFT_LOADED_DROP * clamp(S.loadMass / S.cfg.capacity, 0, 1)) * (S.batt ? S.batt.liftFactor : 1);
     if (keys.KeyR || keys.KeyF) {
         S.forkTarget = null;
         if (keys.KeyR && !keys.KeyF) return upSpeed * prec;
@@ -230,13 +239,13 @@ function stepFork(S, keys, dt) {
             const info = chainLoadInfo(S, chain);
             const cap = effectiveCapacity(S, info.lc, ny);
             if (info.mass > cap) {
-                S.notify(`Kelebihan beban: ${Math.round(info.mass)} kg (${chain.length} palet) > kapasitas ${Math.round(cap)} kg pada load center ${info.lc.toFixed(2)} m.`);
+                S.notify(tr('ph.overload', { kg: Math.round(info.mass), n: chain.length, cap: Math.round(cap), lc: info.lc.toFixed(2) }));
                 S.forkTarget = null;
                 return;
             }
             attach(S, chain, best.bottom + d.pocketTop - TINE_T);
             const hit = findCollision(S, a, ny);
-            if (hit) { detach(S, a.forkY); S.notify(`Tidak bisa mengangkat: ${hit}`); S.forkTarget = null; return; }
+            if (hit) { detach(S, a.forkY); S.notify(tr('ph.cantLift', { what: hit })); S.forkTarget = null; return; }
             a.forkY = ny;
             S.events.push({ type: 'pick', x: best.x, z: best.z, bottom: best.bottom, count: S.carried.length });
             return;
@@ -249,7 +258,7 @@ function stepFork(S, keys, dt) {
         const { h, sups } = supportUnder(S, bs.o);
         if (bs.y0 <= h + EPS) {
             const sup = sups.find((L) => pointInObb(L.o, bs.x, bs.z));
-            if (h > 0 && !sup) { S.notify('Tidak stabil: titik berat muatan tidak berada di atas tumpukan.'); S.forkTarget = null; return; }
+            if (h > 0 && !sup) { S.notify(tr('ph.unstable')); S.forkTarget = null; return; }
             const contact = h - S.carried[0].dy;
             const base = S.carried[0].load, count = S.carried.length;
             base.supportedBy = sup || null;
@@ -263,7 +272,7 @@ function stepFork(S, keys, dt) {
 
     // Menaikkan muatan: kapasitas turun di ketinggian tertentu
     if (vy > 0 && S.carried.length && S.loadMass > effectiveCapacity(S, S.loadLC, ny)) {
-        S.notify(`Kapasitas pada ketinggian ${ny.toFixed(2)} m hanya ${Math.round(effectiveCapacity(S, S.loadLC, ny))} kg (beban ${Math.round(S.loadMass)} kg).`);
+        S.notify(tr('ph.capAtHeight', { h: ny.toFixed(2), cap: Math.round(effectiveCapacity(S, S.loadLC, ny)), kg: Math.round(S.loadMass) }));
         S.forkTarget = null;
         return;
     }
@@ -277,7 +286,7 @@ function stepFork(S, keys, dt) {
 function insertionCheck(S, L, sh) {
     const a = S.agv, d = S.dim;
     const ang = angleDiffMod(a.yaw, L.yaw);
-    if (ang >= ALIGN_TOL) return { ok: false, msg: 'Garpu tidak sejajar dengan palet.' };
+    if (ang >= ALIGN_TOL) return { ok: false, msg: tr('ph.notAligned') };
     const hx = Math.cos(a.yaw), hz = -Math.sin(a.yaw);    // arah depan
     const sx = Math.sin(a.yaw), sz = Math.cos(a.yaw);     // arah kanan
     const ext = d.pd / 2 * Math.abs(Math.cos(ang)) + d.pw / 2 * Math.abs(Math.sin(ang));
@@ -288,9 +297,9 @@ function insertionCheck(S, L, sh) {
         const overlap = Math.min(tc + d.forkLen / 2, lc + ext) - Math.max(tc - d.forkLen / 2, lc - ext);
         minRatio = Math.min(minRatio, overlap / (2 * ext));
         const lat = (t.o.cx - L.x) * sx + (t.o.cz - L.z) * sz;
-        if (Math.abs(lat) + d.tineW / 2 > d.pw / 2 + 0.01) return { ok: false, msg: 'Garpu tidak sepenuhnya di bawah palet, geser ke tengah.' };
+        if (Math.abs(lat) + d.tineW / 2 > d.pw / 2 + 0.01) return { ok: false, msg: tr('ph.notUnder') };
     }
-    if (minRatio < MIN_INSERT) return { ok: false, msg: `Garpu baru masuk ${(Math.max(0, minRatio) * 100).toFixed(0)}%, maju lagi (min ${MIN_INSERT * 100}%).` };
+    if (minRatio < MIN_INSERT) return { ok: false, msg: tr('ph.notDeep', { p: (Math.max(0, minRatio) * 100).toFixed(0), min: MIN_INSERT * 100 }) };
     return { ok: true };
 }
 

@@ -20,10 +20,13 @@ export function makeAgv(d) {
 
     // Bodi: sasis kuning safety, rumah kontrol abu gelap, bumper hitam, strip LED status
     const clr = d.wheelR * 0.6;
+    // Sasis sedikit lebih sempit dari lebar AGV supaya muka luar roda (di W/2) menonjol 3 cm dan tidak
+    // sebidang dengan sisi sasis (sebelumnya sebidang -> z-fighting kuning/hitam di roda).
+    const chassisW = d.W - 0.06;
     const chassisH = d.H * 0.5 - clr;
     const housingH = d.H - clr - chassisH;
     const housingTop = clr + chassisH + housingH;
-    g.add(box(d.L, chassisH, d.W, bodyMat, 0, clr + chassisH / 2, 0));
+    g.add(box(d.L, chassisH, chassisW, bodyMat, 0, clr + chassisH / 2, 0));
     g.add(box(d.L * 0.55, housingH, d.W * 0.9, housingMat, -d.L * 0.2, clr + chassisH + housingH / 2, 0));
     g.add(box(0.06, chassisH * 0.4, d.W * 1.02, darkMat, -d.L / 2 - 0.03, clr + chassisH * 0.3, 0));
     for (const sg of [-1, 1]) g.add(box(d.L * 0.5, 0.025, 0.01, ledMat, -d.L * 0.2, housingTop - 0.06, sg * (d.W * 0.45 + 0.006)));
@@ -38,7 +41,7 @@ export function makeAgv(d) {
 
     // Roda: depan = penggerak, belakang = kemudi. pivot (belok) > spinner (putar) > mesh.
     const ww = Math.min(0.15, d.W * 0.15);
-    const wheelGeo = new THREE.CylinderGeometry(d.wheelR, d.wheelR, ww, 24);
+    const wheelGeo = new THREE.CylinderGeometry(d.wheelR, d.wheelR, ww, 32);
     const wheels = [];
     for (const [x, steer] of [[d.axleX, false], [d.rearX, true]]) {
         for (const sg of [-1, 1]) {

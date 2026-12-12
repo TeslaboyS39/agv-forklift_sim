@@ -7,24 +7,66 @@ import { buildWorld } from './world.js';
 import { step, findCollision, agvShapes } from './physics.js';
 import { syncVisuals } from './view.js';
 import { updateHud, setInfo, warn, showNotice } from './hud.js';
-import { resetCamera, updateCamera, toggleFollow } from './camera.js';
+import { resetCamera, updateCamera, toggleFollow, updateCamLabel } from './camera.js';
 import { keys, clearKeys, initInput } from './input.js';
 import { addressAt } from './address.js';
 import { initMinimap, setupMinimap, drawMinimap } from './minimap.js';
 import { initSelection, setupSelection, selectSlot, updateSlotInfo, animateSelection } from './selection.js';
-import { createAuto, tickAuto, addTask, startAuto, pauseAuto } from './autopilot.js';
+import { createAuto, tickAuto, addTask, startAuto, pauseAuto, requestCharge } from './autopilot.js';
 import { initTaskUi, updateTaskUi, resetTaskUi } from './tasks-ui.js';
 import { resetPathView, updatePathView } from './path-view.js';
+import { initViewCube, updateViewCube, renderViewCube, showViewCube, refreshViewCubeLabels } from './viewcube.js';
+import { tr, initLangSwitch, onLangChange } from './i18n.js';
+import { initPreview, renderPreview, getChargers } from './preview.js';
+import { tickBattery } from './battery.js';
+import { initEnergyUi, resetEnergyUi, updateEnergyUi } from './energy-ui.js';
 
 let S = null;   // state simulasi aktif
+let simSpeed = 1;       // pengali waktu simulasi (1x..50x)
+let simPaused = false;  // jeda dari tombol di bar atas (terpisah dari S.paused saat form terbuka)
+const STEP_BUDGET_MS = 30;   // batas waktu fisika per frame; sisa waktu dibuang bila PC tidak sanggup
+
+// ----- Workspace: icon rail membuka satu pane di dock; klik ikon aktif menutup dock -----
+const UI_KEY = 'agvSim.ui';
+const ui = { pane: 'tasks', dock: true, map: true, ...JSON.parse(localStorage.getItem(UI_KEY) || '{}') };
+function applyUi() {
+    $('dock').classList.toggle('collapsed', !ui.dock);
+    for (const p of document.querySelectorAll('.pane')) p.classList.toggle('on', p.id === `pane-${ui.pane}`);
+    for (const b of document.querySelectorAll('.rail-btn[data-pane]')) b.classList.toggle('on', ui.dock && b.dataset.pane === ui.pane);
+    $('mapOverlay').classList.toggle('hidden', !ui.map);
+    $('btnMap').classList.toggle('on', ui.map);
+    localStorage.setItem(UI_KEY, JSON.stringify(ui));
+}
+function openPane(name) {
+    if (ui.dock && ui.pane === name) ui.dock = false;
+    else { ui.pane = name; ui.dock = true; }
+    applyUi();
+}
+
+function setSimSpeed(v) {
+    simSpeed = v;
+    for (const b of $('speedSeg').children) b.classList.toggle('on', +b.dataset.speed === v);
+    updateStatusBar();
+}
+function setSimPaused(p) {
+    simPaused = p;
+    $('btnPause').classList.toggle('paused', p);
+    $('btnPause').innerHTML = p
+        ? '<svg viewBox="0 0 24 24"><path d="M7 5l12 7-12 7z" class="fill"/></svg>'
+        : '<svg viewBox="0 0 24 24"><path d="M7 5h4v14H7zM13 5h4v14h-4z" class="fill"/></svg>';
+    $('btnPause').title = tr(p ? 'sim.play' : 'sim.pause');
+    updateStatusBar();
+}
+function updateStatusBar() {
+    $('sbSpeed').textContent = simPaused ? tr('sim.paused') : tr('sim.speedLabel', { v: simSpeed });
+    $('sbRoute').textContent = S ? tr('sb.route', { mode: tr(`route.${S.cfg.routeMode}`) }) : '';
+}
 
 function showSetup(show) {
     $('setup').style.display = show ? 'flex' : 'none';
-    $('rightCol').style.display = show ? 'none' : 'flex';
-    $('help').style.display = show ? 'none' : 'block';
-    $('taskPanel').style.display = show ? 'none' : 'block';
-    $('topbar').style.display = show ? 'none' : 'flex';
     $('btnResume').style.display = show && S ? 'inline-block' : 'none';
+    showViewCube(!show);
+    if (show) renderPreview();
     if (S) S.paused = show;
     clearKeys();
 }
@@ -32,6 +74,7 @@ function showSetup(show) {
 function startSimulation(e) {
     e.preventDefault();
     const cfg = readConfig();
+    cfg.chargers = getChargers();
     const { errors, warnings, layout } = validate(cfg);
     if (errors.length) {
         $('formMsg').innerHTML = errors.map((x) => `<div class="err">&#10007; ${x}</div>`).join('');
@@ -50,6 +93,9 @@ function startSimulation(e) {
     resetPathView();
     resetTaskUi();
     updateTaskUi(S);
+    resetEnergyUi(S);
+    updateEnergyUi(S);
+    updateStatusBar();
     showSetup(false);
     showNotice(warnings);
 }
@@ -57,14 +103,14 @@ function startSimulation(e) {
 // Ubah kejadian fisika (ambil/letakkan) menjadi notifikasi beralamat.
 function drainEvents() {
     for (const e of S.events.splice(0)) {
-        const addr = addressAt(S, e.x, e.z, e.bottom) || 'luar slot';
-        const what = e.count > 1 ? `${e.count} palet` : 'Palet';
+        const addr = addressAt(S, e.x, e.z, e.bottom) || tr('outside');
+        const what = e.count > 1 ? tr('ev.many', { n: e.count }) : tr('ev.one');
         if (e.type === 'pick') {
             S.carriedFrom = addr;
-            warn(`${what} diambil dari ${addr}`, 'info');
+            warn(tr('ev.pick', { what, addr }), 'info');
         } else {
             S.carriedFrom = null;
-            warn(`${what} diletakkan di ${addr}`, 'info');
+            warn(tr('ev.place', { what, addr }), 'info');
         }
     }
 }
@@ -73,9 +119,36 @@ $('setupForm').addEventListener('submit', startSimulation);
 $('btnResume').addEventListener('click', () => showSetup(false));
 $('btnSetup').addEventListener('click', () => showSetup(true));
 $('btnCam').addEventListener('click', () => toggleFollow(S));
-$('btnHelp').addEventListener('click', () => {
-    const h = $('help');
-    h.style.display = h.style.display === 'none' ? 'block' : 'none';
+for (const b of document.querySelectorAll('.rail-btn[data-pane]')) b.addEventListener('click', () => openPane(b.dataset.pane));
+for (const b of document.querySelectorAll('.dock-close')) b.addEventListener('click', () => { ui.dock = false; applyUi(); });
+$('btnMap').addEventListener('click', () => { ui.map = !ui.map; applyUi(); });
+$('btnMapClose').addEventListener('click', () => { ui.map = false; applyUi(); });
+$('speedSeg').addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-speed]');
+    if (b) setSimSpeed(+b.dataset.speed);
+});
+$('btnPause').addEventListener('click', () => setSimPaused(!simPaused));
+$('routeSeg').addEventListener('click', () => updateStatusBar());
+applyUi();
+initViewCube();
+
+// Bahasa: terjemahkan markup statis, lalu gambar ulang teks dinamis saat bahasa diganti.
+initLangSwitch();
+initPreview();
+updateCamLabel(S);
+onLangChange(() => {
+    updateCamLabel(S);
+    setSimPaused(simPaused);
+    refreshViewCubeLabels();
+    renderPreview();
+    if ($('formMsg').innerHTML) $('formMsg').innerHTML = '';   // pesan validasi lama masih bahasa sebelumnya
+    if (!S) return;
+    setInfo(S);
+    resetTaskUi();
+    updateTaskUi(S);
+    updateSlotInfo(S);
+    updateHud(S, keys);
+    updateEnergyUi(S);
 });
 initInput({
     getSim: () => S,
@@ -83,11 +156,14 @@ initInput({
     onManual: () => {
         if (!S.auto.running) return;
         pauseAuto(S);
-        warn('Mode otomatis dijeda: kendali manual.');
+        warn(tr('ap.pausedManual'));
         updateTaskUi(S);
     },
 });
 initTaskUi({ getSim: () => S, notify: (m) => warn(m) });
+initEnergyUi({ getSim: () => S, notify: (m) => warn(m), onChange: () => { updateTaskUi(S); updateEnergyUi(S); } });
+setSimSpeed(1);
+setSimPaused(false);
 initMinimap({ getSim: () => S, onSelect: (slot) => selectSlot(S, slot) });
 initSelection({ getSim: () => S, onSelect: (slot) => selectSlot(S, slot) });
 
@@ -95,6 +171,7 @@ initSelection({ getSim: () => S, onSelect: (slot) => selectSlot(S, slot) });
 function simStep(dt) {
     tickAuto(S, dt);
     step(S, keys, dt);
+    tickBattery(S, dt);
 }
 
 // Loop utama: fisika langkah tetap (DT), render dan HUD per frame.
@@ -104,17 +181,24 @@ function loop(now) {
     const dt = Math.min(0.1, (now - last) / 1000);
     last = now;
     if (S && !S.paused) {
-        acc += dt;
-        while (acc >= DT) { simStep(DT); acc -= DT; }
+        if (!simPaused) acc += dt * simSpeed;
+        const t0 = performance.now();
+        while (acc >= DT) {
+            simStep(DT);
+            acc -= DT;
+            if (performance.now() - t0 > STEP_BUDGET_MS) { acc = 0; break; }   // PC tidak sanggup: perlambat
+        }
         drainEvents();
         syncVisuals(S, dt);
         animateSelection(dt);
         drawMinimap(S);
         updatePathView(S);
-        if (frame++ % 5 === 0) { updateHud(S, keys); updateSlotInfo(S); updateTaskUi(S); }
+        if (frame++ % 5 === 0) { updateHud(S, keys); updateSlotInfo(S); updateTaskUi(S); updateEnergyUi(S); }
     }
+    updateViewCube(dt);
     updateCamera(S);
     renderer.render(scene, camera);
+    if (S) renderViewCube();
 }
 requestAnimationFrame(loop);
 
@@ -126,6 +210,8 @@ window.__agvSim = {
     addTask: (from, to) => addTask(S, from, to),
     startAuto: () => startAuto(S),
     pauseAuto: () => pauseAuto(S),
+    requestCharge: () => requestCharge(S),
+    setSimSpeed: (v) => setSimSpeed(v),
     findCollision: (p, forkY) => findCollision(S, p, forkY),
     agvShapes: (p, forkY) => agvShapes(S, p, forkY),
     selectSlot: (slot) => selectSlot(S, slot),

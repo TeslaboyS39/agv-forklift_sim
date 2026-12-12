@@ -5,7 +5,7 @@ import { MAST_T } from './constants.js';
 import { toWorld } from './geometry.js';
 import { slotAt, slotLevels } from './address.js';
 
-const CSS_W = 284;       // lebar kanvas (px CSS), mengisi panel kanan
+const CSS_W = 280;       // lebar kanvas (px CSS), overlay di pojok viewport
 const PAD = 10;
 
 let canvas = null, ctx = null, base = null;   // base = lapisan statis (dibuat ulang per build)
@@ -72,6 +72,9 @@ export function setupMinimap(S) {
     g.lineWidth = 1;
     for (const s of lay.slots) g.strokeRect(...rect(s.x - d.pw / 2, s.z - d.pd / 2, s.x + d.pw / 2, s.z + d.pd / 2));
 
+    // Charging station: area parkir (garis hijau putus-putus) + pile (kotak hijau) + nomor
+    for (const c of S.chargers || []) drawCharger(g, (x, z) => toPx(S, x, z), c, '#3fb950', scale);
+
     // Huruf baris di kiri
     g.fillStyle = '#f2b01e';
     g.font = `700 ${clamp(d.pd * scale * 0.9, 8, 12)}px Consolas, monospace`;
@@ -81,6 +84,36 @@ export function setupMinimap(S) {
         const [px, py] = toPx(S, lay.x0 - 0.8, r.z);
         g.fillText(r.label, px, py);
     }
+}
+
+// Dipakai juga oleh preview peta di form parameter (preview.js). toPx: (x, z) -> [px, py].
+export function drawCharger(g, toPx, c, color, scale, label = String(c.id ?? '')) {
+    g.save();
+    g.strokeStyle = color;
+    g.lineWidth = 1;
+    g.setLineDash([3, 2]);
+    g.beginPath();
+    c.corners.forEach(([x, z], i) => { const [px, py] = toPx(x, z); if (i) g.lineTo(px, py); else g.moveTo(px, py); });
+    g.closePath();
+    g.stroke();
+    g.setLineDash([]);
+    const o = c.pile.o;
+    g.fillStyle = color;
+    g.beginPath();
+    [[-1, -1], [1, -1], [1, 1], [-1, 1]].forEach(([sx, sz], i) => {
+        const [px, py] = toPx(o.cx + sx * o.hx * o.c + sz * o.hz * o.s, o.cz - sx * o.hx * o.s + sz * o.hz * o.c);
+        if (i) g.lineTo(px, py); else g.moveTo(px, py);
+    });
+    g.closePath();
+    g.fill();
+    if (label) {
+        const [px, py] = toPx(c.park.x, c.park.z);
+        g.font = `700 ${clamp(scale * 0.55, 8, 12)}px Consolas, monospace`;
+        g.textAlign = 'center';
+        g.textBaseline = 'middle';
+        g.fillText(`⚡${label}`, px, py);
+    }
+    g.restore();
 }
 
 export function drawMinimap(S) {
