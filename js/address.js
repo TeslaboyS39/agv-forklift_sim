@@ -1,6 +1,7 @@
 // Sistem alamat gudang: Baris-Bay-Level, misalnya "B-07-2".
 // Baris diberi huruf (A, B, ..., Z, AA, ...) dari sisi -Z ke +Z, bay bernomor dari sisi -X,
-// level dihitung dari lantai (1 = palet paling bawah).
+// level dihitung dari lantai (1 = palet paling bawah). Di baris rak, level mengikuti pitch beam (rack.js).
+import { levelPitch } from './rack.js';
 
 export function rowLabel(i) {
     let s = '';
@@ -20,12 +21,13 @@ export function slotAt(S, x, z) {
     return null;
 }
 
-export const levelOf = (S, bottom) => Math.round(bottom / S.dim.loadH) + 1;
+// Level dari tinggi dasar palet; slot menentukan pitch (rak vs tumpukan lantai).
+export const levelOf = (S, bottom, slot) => Math.round(bottom / levelPitch(S, slot)) + 1;
 
 // Alamat lengkap posisi (x, z, tinggi dasar), atau null bila di luar slot.
 export function addressAt(S, x, z, bottom) {
     const s = slotAt(S, x, z);
-    return s ? `${s.id}-${levelOf(S, bottom)}` : null;
+    return s ? `${s.id}-${levelOf(S, bottom, s)}` : null;
 }
 
 // Muatan diam di sebuah slot, urut dari bawah.
@@ -41,7 +43,7 @@ export function slotLevels(S) {
     for (const L of S.loads) {
         if (L.carried) continue;
         const s = slotAt(S, L.x, L.z);
-        if (s) n[s.index] = Math.max(n[s.index], levelOf(S, L.bottom));
+        if (s) n[s.index] = Math.max(n[s.index], levelOf(S, L.bottom, s));
     }
     return n;
 }

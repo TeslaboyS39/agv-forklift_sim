@@ -17,7 +17,7 @@
         <span id="simClock">T+00:00:00</span>
         <div class="sim-ctl">
             <button class="icon-btn" id="btnPause" data-i18n-title="sim.pause"><svg viewBox="0 0 24 24"><path d="M7 5h4v14H7zM13 5h4v14h-4z" class="fill"/></svg></button>
-            <div class="seg" id="speedSeg" data-i18n-title="sim.speed"><button type="button" data-speed="1">1&times;</button><button type="button" data-speed="2">2&times;</button><button type="button" data-speed="5">5&times;</button><button type="button" data-speed="10">10&times;</button><button type="button" data-speed="20">20&times;</button><button type="button" data-speed="50">50&times;</button></div>
+            <div class="seg" id="speedSeg" data-i18n-title="sim.speed"><button type="button" data-speed="1">1&times;</button><button type="button" data-speed="2">2&times;</button><button type="button" data-speed="5">5&times;</button><button type="button" data-speed="10">10&times;</button><button type="button" data-speed="20">20&times;</button><button type="button" data-speed="50">50&times;</button><button type="button" data-speed="100">100&times;</button><button type="button" data-speed="200">200&times;</button></div>
         </div>
         <div class="spacer"></div>
         <span class="batt-chip" id="topBatt" data-i18n-title="bt.title"><span class="batt-icon"><span id="topBattFill"></span></span><span id="topBattText">--%</span><span class="bolt" id="topBattBolt"><svg viewBox="0 0 24 24"><path d="M13 2L4 14h7l-1 8 9-12h-7z" class="fill"/></svg></span></span>
@@ -29,6 +29,7 @@
         <nav id="rail">
             <button class="rail-btn" data-pane="tasks" data-i18n-title="task.title"><svg viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11"/><path d="M4 6l1 1 2-2M4 12l1 1 2-2M4 18l1 1 2-2"/></svg></button>
             <button class="rail-btn" data-pane="energy" data-i18n-title="en.title"><svg viewBox="0 0 24 24"><rect x="3" y="7" width="16" height="10" rx="2"/><path d="M21 10v4"/><path d="M11 9l-2 3h4l-2 3"/></svg></button>
+            <button class="rail-btn" data-pane="shift" data-i18n-title="sh.title"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></button>
             <button class="rail-btn" id="btnMap" data-i18n-title="hud.map"><svg viewBox="0 0 24 24"><path d="M3 6l6-2 6 2 6-2v14l-6 2-6-2-6 2z"/><path d="M9 4v14M15 6v14"/></svg></button>
             <button class="rail-btn" data-pane="help" data-i18n-title="help.title"><svg viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/></svg></button>
             <div class="spacer"></div>
@@ -41,9 +42,9 @@
                 <header class="pane-head"><span data-i18n="task.title">Automatic tasks</span><span id="autoTag" class="tag dim">Manual</span><button class="icon-btn sm dock-close" data-i18n-title="dock.hide"><svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg></button></header>
                 <div class="pane-body">
                     <div class="task-form">
-                        <input id="taskFrom" placeholder="From: A-05-2" data-i18n-ph="task.fromPh" autocomplete="off" spellcheck="false">
+                        <input id="taskFrom" placeholder="A-05-2 / IN" data-i18n-ph="task.fromPh" data-i18n-title="task.fromTip" autocomplete="off" spellcheck="false">
                         <span class="arrow">&rarr;</span>
-                        <input id="taskTo" placeholder="To: C-10" data-i18n-ph="task.toPh" autocomplete="off" spellcheck="false">
+                        <input id="taskTo" placeholder="C-10 / OUT" data-i18n-ph="task.toPh" data-i18n-title="task.toTip" autocomplete="off" spellcheck="false">
                         <button class="btn" id="btnAddTask" data-i18n="task.add" data-i18n-title="task.addTip">Add</button>
                     </div>
                     <div id="taskMsg"></div>
@@ -85,6 +86,31 @@
                     <div class="kv"><span data-i18n="en.charges">Charging sessions</span><span class="val" id="enCharges">-</span></div>
                     <div class="kv"><span data-i18n="en.chargeTime">Time on charger</span><span class="val" id="enChargeTime">-</span></div>
                     <div class="kv"><span data-i18n="en.perTask">Energy per task (avg)</span><span class="val" id="enPerTask">-</span></div>
+                </div>
+            </section>
+
+            <section class="pane" id="pane-shift">
+                <header class="pane-head"><span data-i18n="sh.title">Shift simulation</span><span id="shTag" class="tag dim">-</span><button class="icon-btn sm dock-close" data-i18n-title="dock.hide"><svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg></button></header>
+                <div class="pane-body">
+                    <p class="hint" data-i18n="sh.desc"></p>
+                    <div class="sub-head" data-i18n="sh.time">Shift time</div>
+                    <div class="field"><label for="sh_start" data-i18n="sh.startT"></label><div class="unit"><input type="time" step="60" id="sh_start"></div></div>
+                    <div class="field"><label for="sh_end" data-i18n="sh.endT"></label><div class="unit"><input type="time" step="60" id="sh_end"></div></div>
+                    <div class="sub-head" data-i18n="sh.flowsHead">Flows</div>
+                    <div class="field"><label for="sh_inEvery" data-i18n="sh.inEvery"></label><div class="unit"><input type="number" step="any" id="sh_inEvery"><span>min</span></div></div>
+                    <div class="field"><label for="sh_inQty" data-i18n="sh.inQty"></label><div class="unit"><input type="number" step="1" id="sh_inQty"><span>plt</span></div></div>
+                    <div class="field"><label for="sh_orderEvery" data-i18n="sh.orderEvery"></label><div class="unit"><input type="number" step="any" id="sh_orderEvery"><span>min</span></div></div>
+                    <div class="field"><label for="sh_orderQty" data-i18n="sh.orderQty"></label><div class="unit"><input type="number" step="1" id="sh_orderQty"><span>plt</span></div></div>
+                    <div class="field"><label for="sh_shipEvery" data-i18n="sh.shipEvery"></label><div class="unit"><input type="number" step="any" id="sh_shipEvery"><span>min</span></div></div>
+                    <div class="field"><label for="sh_clusterEvery" data-i18n="sh.clusterEvery"></label><div class="unit"><input type="number" step="any" id="sh_clusterEvery"><span>min</span></div></div>
+                    <div class="sub-head" data-i18n="sh.stgHead">Staging (people)</div>
+                    <div class="field"><label for="sh_unpackMin" data-i18n="sh.unpackMin"></label><div class="unit"><input type="number" step="any" id="sh_unpackMin"><span>min</span></div></div>
+                    <div class="field"><label for="sh_packMin" data-i18n="sh.packMin"></label><div class="unit"><input type="number" step="any" id="sh_packMin"><span>min</span></div></div>
+                    <div class="field"><label for="sh_workers" data-i18n="sh.workers"></label><div class="unit"><input type="number" step="1" id="sh_workers"><span>ppl</span></div></div>
+                    <div class="field"><label for="sh_jitter" data-i18n="sh.jitter"></label><div class="unit"><input type="number" step="1" id="sh_jitter"><span>±%</span></div></div>
+                    <div class="task-foot"><button class="btn primary" id="btnShift">Start shift</button><button class="btn" id="btnReport" data-i18n="sh.report">Report</button></div>
+                    <div id="shMsg"></div>
+                    <div id="shLive"></div>
                 </div>
             </section>
 
@@ -169,7 +195,31 @@
     </footer>
 </div>
 
-<!-- ===== Form Parameter ===== -->
+<!-- ===== Laporan shift ===== -->
+<div id="report">
+    <div class="report-box">
+        <header class="report-head">
+            <div><h2 id="rpTitle">Shift report</h2><p data-i18n="rp.desc"></p></div>
+            <div class="spacer"></div>
+            <button class="btn sm" id="btnCsvSamples" data-i18n="rp.csvSamples">Time series CSV</button>
+            <button class="btn sm" id="btnCsvTasks" data-i18n="rp.csvTasks">Tasks CSV</button>
+            <button class="icon-btn" id="btnReportClose" data-i18n-title="rp.close">&times;</button>
+        </header>
+        <div class="report-body">
+            <div class="tiles" id="rpTiles"></div>
+            <div class="charts">
+                <section class="chart wide"><h3 data-i18n="rp.chThroughput">Tasks per hour by flow</h3><div class="legend" id="lgThroughput"></div><div class="cv"><canvas id="chThroughput"></canvas></div></section>
+                <section class="chart"><h3 data-i18n="rp.chState">AGV time per hour (min)</h3><div class="legend" id="lgState"></div><div class="cv"><canvas id="chState"></canvas></div></section>
+                <section class="chart"><h3 data-i18n="rp.chSoc">Battery state of charge</h3><div class="legend"></div><div class="cv"><canvas id="chSoc"></canvas></div></section>
+                <section class="chart"><h3 data-i18n="rp.chZones">Pallets in zones</h3><div class="legend" id="lgZones"></div><div class="cv"><canvas id="chZones"></canvas></div></section>
+                <section class="chart"><h3 data-i18n="rp.chBacklog">Waiting work</h3><div class="legend" id="lgBacklog"></div><div class="cv"><canvas id="chBacklog"></canvas></div></section>
+                <section class="chart wide"><h3 data-i18n="rp.chHeat">AGV traffic heatmap</h3><div class="legend" id="lgHeat"></div><div class="cv"><canvas id="chHeat"></canvas></div></section>
+                <section class="chart"><h3 data-i18n="rp.byFlow">Per flow</h3><table class="rp-table" id="rpTable"></table></section>
+                <section class="chart"><h3 data-i18n="rp.lead">Lead times</h3><table class="rp-table" id="rpLead"></table></section>
+            </div>
+        </div>
+    </div>
+</div>
 
 <!-- ===== Form Parameter ===== -->
 <!-- Teks bertanda data-i18n diisi oleh js/i18n.js; teks bawaan di sini hanya cadangan (Inggris). -->
@@ -200,6 +250,12 @@
                     <select id="routeMode">
                         <option value="shortcut" data-i18n="route.shortcutLong">Shortcut: may cross empty slots (time)</option>
                         <option value="strict" data-i18n="route.strictLong">Strict: aisles only (safety)</option>
+                    </select></div>
+                <div class="field stack"><label for="storageFormat" data-i18n="setup.storageFormat">Storage format</label>
+                    <select id="storageFormat">
+                        <option value="ground" data-i18n="fmt.ground">Ground stacking (block stack)</option>
+                        <option value="rack" data-i18n="fmt.rack">Selective pallet rack</option>
+                        <option value="hybrid" data-i18n="fmt.hybrid">Hybrid: rack rows + ground rows</option>
                     </select></div>
             </fieldset>
             <fieldset>
@@ -234,6 +290,13 @@
                             <div class="unit"><input type="number" step="any" id="paletteLength" value="1.2"><span>m</span></div><span class="x">&times;</span>
                             <div class="unit"><input type="number" step="any" id="paletteWidth" value="0.8"><span>m</span></div>
                         </div></div>
+                    <div class="field"><label for="palletType" data-i18n="setup.palletType">Pallet type</label>
+                        <select id="palletType">
+                            <option value="2way" data-i18n="pallet.2way">2-way (stringer)</option>
+                            <option value="4way" data-i18n="pallet.4way">4-way (block)</option>
+                        </select></div>
+                    <div class="field"><label for="palletRunners" data-i18n="setup.palletRunners">Stringers / block rows</label>
+                        <select id="palletRunners"><option value="3">3</option><option value="4">4</option><option value="5">5</option></select></div>
                     <div class="field"><label for="palletHeight" data-i18n="setup.palletHeight">Pallet height</label><div class="unit"><input type="number" step="any" id="palletHeight" value="0.15"><span>m</span></div></div>
                     <div class="field"><label for="boxHeight" data-i18n="setup.boxHeight">Box height</label><div class="unit"><input type="number" step="any" id="boxHeight" value="0.9"><span>m</span></div></div>
                     <div class="field stack"><label for="boxMassMin" data-i18n="setup.boxMass">Box mass (min &ndash; max, random per box)</label>
@@ -245,10 +308,20 @@
             </div>
             <fieldset class="preview">
                 <legend data-i18n="preview.title">Layout preview</legend>
+                <div class="tool-seg" id="previewTools">
+                    <button type="button" data-tool="charger" data-i18n-title="tool.chargerTip"><i style="background:#3fb950"></i><span data-i18n="tool.charger">Charger</span></button>
+                    <button type="button" data-tool="in" data-i18n-title="tool.inTip"><i style="background:#338ced"></i><span data-i18n="tool.in">Inbound</span></button>
+                    <button type="button" data-tool="out" data-i18n-title="tool.outTip"><i style="background:#e76624"></i><span data-i18n="tool.out">Outbound</span></button>
+                    <button type="button" data-tool="stg" data-i18n-title="tool.stgTip"><i style="background:#00a888"></i><span data-i18n="tool.stg">Staging</span></button>
+                    <button type="button" data-tool="rack" data-i18n-title="tool.rackTip"><i style="background:#2f6fb3"></i><span data-i18n="tool.rack">Rack row</span></button>
+                    <button type="button" data-tool="storage" data-i18n-title="tool.storageTip"><i style="background:#f2b01e"></i><span data-i18n="tool.storage">Storage</span></button>
+                </div>
                 <canvas id="previewMap"></canvas>
                 <div class="preview-info"><span id="previewInfo"></span><span id="previewFlash"></span></div>
                 <div class="preview-cap"><span data-i18n="ch.title">Charging stations</span><small data-i18n="ch.hint">Click near a wall next to an aisle to add; click a station to remove.</small></div>
                 <ul id="chargerList"></ul>
+                <div class="preview-cap"><span data-i18n="zone.title">Zones</span><small data-i18n="zone.hint">Pick Inbound, Outbound or Staging above, then click or drag over slots. Storage turns slots back.</small></div>
+                <div id="zoneSummary"></div>
                 <div id="previewMsg"></div>
             </fieldset>
         </div>

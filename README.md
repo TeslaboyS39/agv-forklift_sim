@@ -11,6 +11,19 @@ Static HTML/CSS/JS (ES modules, Three.js). No build step and no backend. The UI 
 - **Warehouse layout from parameters.** Area size, aisle width, box gap, maximum stack height and initial fill percentage determine the pallet slots, the aisles, and the cross-aisles at both ends of the warehouse.
 - **Live layout preview** in the setup form: the 2D map is redrawn as you change parameters, with live errors and warnings and the AGV's start position.
 - **Charging stations.** Click near a wall next to an aisle in the preview to add a station (up to 8). Click a station to remove it. A station is a wall-mounted charging pile plus a parking bay where the AGV parks parallel to the wall (side charging contacts). If the clicked spot doesn't fit, the station slides to the nearest valid position along the wall. Stations that no longer fit after a parameter change turn red and block the start. The pile is a real obstacle for collision and route planning, and the AGV starts parked at station 1.
+- **Storage formats:** *ground stacking* (block stack), *selective pallet rack*, or *hybrid* (choose rack rows with the **Rack row** tool in the preview).
+  - In a rack, level 1 is on the floor and every higher level sits on a pair of beams. The level pitch is load height + 12 cm beam + 15 cm clearance, so the maximum lift height grows accordingly.
+  - Each level holds one pallet, and any level can be picked or filled independently.
+  - Uprights (every 3 pallets, in the gaps between slots) and beams are physical obstacles: forks or a load hitting them is a collision.
+  - Automatic mode puts a pallet on the lowest free level, or the level you give (`B-07-3`).
+  - Rack rows are never crossed by routes, in either routing mode.
+  - Zone slots in a rack row stay floor positions.
+- **Operational zones.** In the layout preview, pick a zone tool and click or drag over slots to turn them into:
+  - **Inbound** dock lanes: pallets arriving from trucks; these start filled with one level
+  - **Outbound** dock lanes: pallets ready to load; these start empty
+  - **Staging** areas: the hand-off between people and robots, for packing and recording, or unpacking before putaway; hatched on the floor, start empty
+
+  A new layout starts with default zones on the first row (inbound at the start, staging in the middle, outbound at the end) so the shift simulation works out of the box. The **Storage** tool turns slots back. Zone slots work like any slot (docking, stacking, routing) and get zone codes such as `IN-03-1`, `OUT-01` and `STG-05`; storage slots keep their row-bay codes. A dock door is added automatically on the nearest wall for each group of inbound or outbound slots. In a task, a zone code alone (`IN`, `OUT`, `STG`) lets the AGV choose the nearest loaded slot (source) or the lowest free stack (destination) of that zone when the task starts, for example `IN → B-07` or `A-05-2 → OUT`.
 - **Battery model.** State of charge (SOC), state of health (SOH), nominal capacity and voltage. Power draw is computed every physics step:
   - auxiliary load (controller, sensors) of 250 W
   - traction: rolling resistance plus acceleration of AGV + load mass, with 85% drive efficiency and no regenerative braking
@@ -19,11 +32,25 @@ Static HTML/CSS/JS (ES modules, Three.js). No build step and no backend. The UI 
   Usable energy is capacity × SOH, and SOH fades slowly with equivalent full cycles (about 0.0067% per cycle). Below 5% SOC the BMS limits speed and lift to 30% (limp mode); at 0% the AGV stops. The AGV charges whenever it is parked at a station: full charger power up to 80% SOC, then a tapering (CC-CV) phase, with 93% charging efficiency.
 - **Automatic charging.** When SOC drops below *Go to charger below*, a task that is not yet carrying a pallet is **held**, and the AGV drives to the nearest station, parks with two-stage docking, and charges up to *Resume work at*. It then continues the held task. A task already carrying a pallet is finished first. The **Go to charger** button in the Energy panel sends the AGV to charge to 100% at any time. Both thresholds can also be changed live.
 - **Energy panel:** SOC with threshold markers, estimated runtime or time to full, power, current, SOH, cycles, energy used and charged, number of charging sessions, time on charger, and average energy per task. Each task also records its own energy use in kWh.
-- **Simulation speed** 1×–50× and pause, for long shift simulations. If the PC cannot keep up, the simulation slows down instead of skipping physics steps.
+- **Shift simulation** (clock icon in the rail). Runs a warehouse shift from a start to an end time without stopping:
+  - **Inbound trucks** arrive every *N* minutes with a set number of pallets. The dock door opens and the pallets appear in free inbound slots; if inbound is full, the pallets wait on the truck.
+  - **Outbound orders** arrive every *N* minutes for a set number of pallets. **Outbound trucks** come every *N* minutes, open the door and take every finished pallet from the outbound slots.
+  - **Re-slotting** (clustering) moves one storage pallet to another location every *N* minutes, when the AGV has nothing else to do.
+  - **Staging is a people area.** A pallet unloaded from inbound must be **unpacked**, and a picked order pallet must be **packed**, before the AGV may move it on. Each staging slot holds one pallet. A limited number of staging workers handle pallets in arrival order. A bar above the box shows progress (gray while waiting for a worker), and packed pallets get a transparent stretch wrap. Clicking the slot shows the work status.
+  - A ±% random variation is applied to every interval and work time.
+  - The AGV is dispatched one task at a time across five flows: unload (IN→STG), putaway (STG→storage), pick (storage→STG), load (STG→OUT) and re-slotting (storage→storage). The work that has waited longest goes first, staging is cleared with priority, and battery charging still happens automatically.
+  - A failed task is logged and the shift continues. A pallet left on the forks is put down by a recovery task.
+  - The panel shows live KPIs. At the end of the shift a **report** opens with:
+    - KPI tiles: tasks/hour, AGV utilization, pallets in and shipped, orders ready, dock-to-stock and order-ready lead times (average and p90), distance, energy per task, failures, staging worker utilization and wait for a worker
+    - charts: tasks per hour by flow, AGV working/charging/idle time per hour, battery SOC, pallets per zone, waiting work, and a traffic heatmap
+    - per-flow and lead-time tables
+    - CSV export of the time series and the task log
+- **Simulation speed** 1×–200× and pause, for long shift simulations. If the PC cannot keep up, the simulation slows down instead of skipping physics steps.
 - **Parameter validation.** Impossible values (for example an aisle narrower than the AGV) are errors. Values that make operation difficult (for example an aisle too narrow for a 90° turn into a slot) produce warnings.
 - **Forklift-style steering:** steered rear wheels and a fixed front drive axle, with acceleration, braking and rolling friction.
 - **Collision detection** between the body, forks and load and the pallets and warehouse walls.
-- **Physical picking.** The forks must be aligned with the pallet (±10° tolerance), at pocket height, and inserted at least 60%. Lifting a lower pallet also carries the stack above it.
+- **Pallet types.** *2-way* stringer pallets (forks enter from the two ends only) or *4-way* block pallets (forks also enter from the sides between the block columns), with 3, 4 or 5 stringers / block rows. The forks must fit the openings between stringers or blocks: a tine that hits one is a collision. The fork spread adjusts automatically to center both tines in two symmetric openings, as a fork positioner would. If no opening is wide enough the setup form shows an error. When the clearance is tight, automatic docking uses a stricter alignment tolerance, and the form warns that it may need several tries.
+- **Physical picking.** The forks must be aligned with an entry side of the pallet (±10° tolerance), inside the pallet openings, at pocket height, and inserted at least 60%. Lifting a lower pallet also carries the stack above it.
 - **Physical placing.** The load is lowered until it rests on the floor or a stack, then releases. Unstable positions (center of gravity outside the stack below) are rejected.
 - **Mass and lift capacity.** Each box has a random mass within the configured range, plus 25 kg for the pallet. Effective capacity drops when the load's center of gravity is farther out than the rated load center (capacity × rated LC / actual LC), and by 5% per meter above a 3 m lift height. Loads over capacity are refused when lifting.
 - **Mass-dependent dynamics:** acceleration and braking scale with total mass (AGV + load), lift speed drops by up to 35% at full load, and the stability check uses actual masses.
@@ -86,7 +113,7 @@ There is no build step and nothing to install. An internet connection is needed 
 | Storage area (L × W) | 30 × 20 m | Warehouse bounds, also the collision bounds |
 | Aisle width | 4 m | At least AGV width + 0.2 m. Automatic mode needs room to turn the AGV while carrying a pallet (about 3.6 m with the defaults); below that a warning is shown |
 | Gap between boxes | 0.3 m | Gap between pallet slots |
-| Max stack height | 3 | 1–9 levels; sets the maximum lift height |
+| Max stack height | 3 | 1–9 levels (stack height, or rack levels); sets the maximum lift height |
 | Initial fill | 55 % | Percentage of slots filled at start |
 | Routing mode | Shortcut | *Shortcut* may cross empty slots; *Strict* drives on aisles only. Can also be switched live in the task panel |
 | AGV dimensions (L × W × H) | 1.8 × 1.0 × 1.4 m | |
@@ -95,9 +122,13 @@ There is no build step and nothing to install. An internet connection is needed 
 | Lift capacity (rated) | 1500 kg | Valid at the rated load center |
 | Load center (rated) | 0.6 m | Distance from the fork face to the load's center of gravity at which the rated capacity applies |
 | Pallet size (L × W) | 1.2 × 0.8 m | Forks enter along the long side |
+| Pallet type | 2-way (stringer) | 2-way: forks enter from the ends only. 4-way (block): forks can also enter from the sides |
+| Stringers / block rows | 3 | 3, 4 or 5. More stringers mean narrower openings; the fork spread follows the openings |
 | Pallet height | 0.15 m | At least 0.10 m so the forks have pocket space |
 | Box height | 0.9 m | |
 | Box mass (min – max) | 150 – 500 kg | Each box gets a random mass in this range; an empty pallet adds 25 kg |
+| Storage format | Ground stacking | Ground / Selective rack / Hybrid (rack rows chosen in the preview). Racks need at least 0.19 m between boxes for the uprights |
+| Zones | none | Inbound / Outbound / Staging, painted onto slots in the layout preview |
 | Charging stations | 1 (west wall, middle) | Placed by clicking in the layout preview; must sit against a wall next to an aisle |
 | Battery capacity (nominal) | 20 kWh | Usable energy = capacity × SOH |
 | Nominal voltage | 48 V | Used to show battery current |
@@ -107,6 +138,20 @@ There is no build step and nothing to install. An internet connection is needed 
 | Go to charger below | 25 % | Automatic mode holds the task and charges when SOC drops below this; can be changed live |
 | Resume work at | 80 % | Charging stops and the held task continues at this SOC; must be higher than the threshold above |
 
+Shift simulation (Shift panel, saved in the browser):
+
+| Parameter | Default | Notes |
+|---|---|---|
+| Shift start – end | 08:00 – 16:00 | Shift clock time; an end before the start runs past midnight |
+| Inbound truck every | 20 min | Pallets per truck: 2 |
+| Outbound order every | 20 min | Pallets per order: 2 |
+| Outbound truck pickup every | 30 min | Takes all finished pallets in the outbound slots |
+| Re-slotting move every | 30 min | One storage → storage move, done when the AGV is free |
+| Unpacking time per pallet | 6 min | Inbound pallet at staging, before putaway |
+| Packing time per pallet | 8 min | Order pallet at staging, before loading to outbound |
+| Staging workers | 2 | Pallets wait for a free worker; worker utilization is in the report |
+| Random variation | ±20 % | Applied to every interval |
+
 ## Limitations
 
 - Physics is a fixed-step (120 Hz) kinematic model, not a full physics engine. Pallets cannot fall or tip over, and unstable placements are rejected.
@@ -115,7 +160,8 @@ There is no build step and nothing to install. An internet connection is needed 
 - The routing mode only affects automatic mode; manual driving is not restricted.
 - The battery model is an energy balance (no voltage sag, temperature or cell model). The charging trip uses the nearest station by straight-line distance, not by route length.
 - The view cube has no roll arrows, because the main camera always keeps the floor level.
-- The layout is floor block stacking only; there are no multi-level racks yet.
+- The shift simulation models pallets only (no SKUs or order lines). Picking chooses a random stock pallet near the AGV, and trucks are instant: no truck dwell or dock scheduling. Staging workers are not animated: their work shows only as progress bars.
+- Racks are single-deep selective racks with a fixed beam profile and 3 pallets per bay; no drive-in, push-back or double-deep racks.
 
 ## Repository layout
 
@@ -126,6 +172,12 @@ js/main.js               Entry point: form, buttons, main loop (fixed-step physi
 js/config.js             Reads and validates parameters, derived AGV/pallet dimensions
 js/chargers.js           Charging stations: wall snapping, validation, pile and parking geometry (pure functions)
 js/preview.js            Live 2D layout preview and charger placement in the setup form
+js/rack.js               Selective pallet racks: rack rows, level pitch, upright and beam positions (pure functions)
+js/zones.js              Operational zones: zone codes, automatic slot choice for zone tasks, dock door placement (pure functions)
+js/pallet.js             Pallet types: stringer/block layout, openings, automatic fork spread (pure functions)
+js/shift.js              Shift simulation: truck/order events, dispatcher over the five flows, statistics (pure functions)
+js/shift-ui.js           Shift panel, live KPIs, report modal and CSV export
+js/charts.js             Small canvas charts for the report (stacked bars, lines, heatmap) with hover tooltips
 js/battery.js            Battery model: power draw, charging, SOH fade, BMS limits (pure functions)
 js/energy-ui.js          Energy panel, battery chip and inspector battery readout
 js/layout.js             Warehouse layout: aisles, rows and pallet slots with their codes (pure functions)

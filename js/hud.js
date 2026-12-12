@@ -1,9 +1,10 @@
 // Panel telemetri, asisten docking, notifikasi (toast), dan peringatan parameter.
 import { $, clamp, DEG } from './utils.js';
 import { TINE_T, MAST_T, ALIGN_TOL, MIN_INSERT } from './constants.js';
+import { lateralSlack } from './pallet.js';
 import { obb, toWorld, obbOverlap, pointInObb, angleDiffMod } from './geometry.js';
 import { agvShapes, supportUnder, forkActive, effectiveCapacity, collectChain } from './physics.js';
-import { slotAt, addressAt } from './address.js';
+import { slotAt, addressAt, levelOf } from './address.js';
 import { tr } from './i18n.js';
 
 function setTag(id, text, cls, title = '') {
@@ -90,8 +91,8 @@ function assistText(S) {
     const a = S.agv, d = S.dim;
     if (S.carried.length) {
         const bs = agvShapes(S, a, a.forkY).carried[0];
-        const { h, sups } = supportUnder(S, bs.o);
-        const stable = h === 0 || sups.some((L) => pointInObb(L.o, bs.x, bs.z));
+        const { h, sups, shelf } = supportUnder(S, bs.o, bs.y0);
+        const stable = h === 0 || shelf || sups.some((L) => pointInObb(L.o, bs.x, bs.z));
         const dest = addressAt(S, bs.x, bs.z, h);
         return `${tr('as.carrying', { kg: Math.round(S.loadMass), dest: dest || tr('outside') })}<br>`
             + `${tr(h > 0 ? 'as.distStack' : 'as.distFloor', { d: (bs.y0 - h).toFixed(2) })}<br>`
@@ -119,12 +120,16 @@ function assistText(S) {
         const diff = a.forkY < lo ? lo - a.forkY : a.forkY > hi ? hi - a.forkY : 0;
         if (Math.abs(diff) < Math.abs(need)) { need = diff; lvl = L; }
     }
-    const level = Math.round(lvl.bottom / d.loadH) + 1;
-    const ang = angleDiffMod(a.yaw, best.yaw) * DEG;
+    const level = levelOf(S, lvl.bottom, slotAt(S, lvl.x, lvl.z));
+    // Sudut terhadap arah masuk terdekat (palet 4-way: ujung atau samping)
+    const raw = angleDiffMod(a.yaw, best.yaw);
+    const side = Boolean(d.pallet.z) && raw > Math.PI / 4;
+    const ang = (side ? Math.PI / 2 - raw : raw) * DEG;
     const lat = (best.x - a.x) * Math.sin(a.yaw) + (best.z - a.z) * Math.cos(a.yaw);
-    const latTol = d.pw / 2 - d.spread / 2 - d.tineW / 2;
+    const latTol = lateralSlack(d.pallet[side ? 'z' : 'x'].gaps, d.spread, d.tineW);
+    const depth = side ? d.pw : d.pd;
     const tip = d.L / 2 + MAST_T + d.forkLen;
-    const ins = clamp((tip - (bestDist - d.pd / 2)) / d.pd, 0, 1);
+    const ins = clamp((tip - (bestDist - depth / 2)) / depth, 0, 1);
     // Perkiraan beban bila level ini diangkat (ikut semua palet di atasnya), garpu masuk penuh
     const chain = collectChain(S, lvl);
     const mass = chain.reduce((m, L) => m + L.mass, 0);
@@ -134,7 +139,8 @@ function assistText(S) {
     return `${tr('as.ahead', { addr: addressAt(S, lvl.x, lvl.z, lvl.bottom) || tr('outside'), n: stack.length })}<br>`
         + `${mark(mass <= cap, tr('as.massOk', mp), tr('as.massNo', mp))}<br>`
         + `${mark(ang < ALIGN_TOL * DEG, tr('as.angOk', a1), tr('as.angNo', a1))}<br>`
-        + `${mark(Math.abs(lat) <= latTol, tr('as.latOk', dl), tr(lat > 0 ? 'as.latRight' : 'as.latLeft', dl))}<br>`
+        + (latTol < 0 ? `${mark(false, '', tr('as.noFit'))}<br>`
+            : `${mark(Math.abs(lat) <= latTol, tr('as.latOk', dl), tr(lat > 0 ? 'as.latRight' : 'as.latLeft', dl))}<br>`)
         + `${mark(need === 0, tr('as.hOk'), tr(need > 0 ? 'as.hUp' : 'as.hDown', { d: Math.abs(need).toFixed(2), lvl: level }))}<br>`
         + `${mark(ins >= MIN_INSERT, tr('as.insOk', ip), tr('as.insNo', ip))}`;
 }

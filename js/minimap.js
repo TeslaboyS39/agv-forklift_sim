@@ -4,6 +4,7 @@ import { $, clamp } from './utils.js';
 import { MAST_T } from './constants.js';
 import { toWorld } from './geometry.js';
 import { slotAt, slotLevels } from './address.js';
+import { ZONE_COLOR, dockDoors } from './zones.js';
 
 const CSS_W = 280;       // lebar kanvas (px CSS), overlay di pojok viewport
 const PAD = 10;
@@ -11,6 +12,21 @@ const PAD = 10;
 let canvas = null, ctx = null, base = null;   // base = lapisan statis (dibuat ulang per build)
 let view = null;                              // { scale, ox, oy, w, h, dpr }
 let hover = null;
+
+// Rak tampak atas: garis beam (biru) sepanjang tiap bay + titik tiang. rect(x0,z0,x1,z1) -> [px,py,w,h].
+export function drawRackFrames(g, lay, d, rect) {
+    const R = lay.rack;
+    if (!R || !R.rows) return;
+    g.fillStyle = '#58a6ff';
+    const seen = new Set();
+    for (const b of R.beams) {
+        const key = `${b.x0}|${b.z}`;
+        if (seen.has(key)) continue;   // satu garis per bay (beam di semua level bertumpuk)
+        seen.add(key);
+        g.fillRect(...rect(b.x0, b.z - 0.04, b.x1, b.z + 0.04));
+    }
+    for (const u of R.uprights) g.fillRect(...rect(u.x - 0.08, u.z - 0.08, u.x + 0.08, u.z + 0.08));
+}
 
 // Daftarkan event mouse sekali. onSelect(slot|null) dipanggil saat peta diklik.
 export function initMinimap({ getSim, onSelect }) {
@@ -70,7 +86,19 @@ export function setupMinimap(S) {
     // Garis slot
     g.strokeStyle = 'rgba(217, 221, 226, 0.35)';
     g.lineWidth = 1;
-    for (const s of lay.slots) g.strokeRect(...rect(s.x - d.pw / 2, s.z - d.pd / 2, s.x + d.pw / 2, s.z + d.pd / 2));
+    for (const s of lay.slots) {
+        const r = rect(s.x - d.pw / 2, s.z - d.pd / 2, s.x + d.pw / 2, s.z + d.pd / 2);
+        if (s.zone) { g.fillStyle = ZONE_COLOR[s.zone] + '33'; g.fillRect(...r); g.strokeStyle = ZONE_COLOR[s.zone] + 'aa'; }
+        else g.strokeStyle = 'rgba(217, 221, 226, 0.35)';
+        g.strokeRect(...r);
+    }
+    drawRackFrames(g, lay, d, rect);
+    // Pintu dock
+    for (const door of dockDoors(lay, d)) {
+        const horiz = door.wall === 'N' || door.wall === 'S', hw = door.width / 2, th = 0.3;
+        g.fillStyle = ZONE_COLOR[door.zone];
+        g.fillRect(...(horiz ? rect(door.x - hw, door.z - th, door.x + hw, door.z + th) : rect(door.x - th, door.z - hw, door.x + th, door.z + hw)));
+    }
 
     // Charging station: area parkir (garis hijau putus-putus) + pile (kotak hijau) + nomor
     for (const c of S.chargers || []) drawCharger(g, (x, z) => toPx(S, x, z), c, '#3fb950', scale);
@@ -132,7 +160,8 @@ export function drawMinimap(S) {
     for (const s of lay.slots) {
         const n = levels[s.index];
         if (!n) continue;
-        ctx.fillStyle = `rgba(242, 176, 30, ${0.3 + 0.7 * n / S.cfg.maxLevels})`;
+        const alpha = 0.3 + 0.7 * n / S.cfg.maxLevels;
+        ctx.fillStyle = s.zone ? ZONE_COLOR[s.zone] + Math.round(alpha * 255).toString(16).padStart(2, '0') : `rgba(242, 176, 30, ${alpha})`;
         ctx.fillRect(...slotRect(s));
     }
 
@@ -158,6 +187,7 @@ export function drawMinimap(S) {
     if (A && A.job) {
         ctx.lineWidth = 2;
         for (const [slot, col] of [[A.job.task.from.slot, '#3fb950'], [A.job.task.to.slot, '#bc8cff']]) {
+            if (!slot) continue;   // tugas pemulihan: palet sudah di garpu
             const [x, y, w, h] = slotRect(slot);
             ctx.strokeStyle = col;
             ctx.strokeRect(x - 1.5, y - 1.5, w + 3, h + 3);

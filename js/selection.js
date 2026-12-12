@@ -5,6 +5,7 @@ import { camera, renderer, scene } from './graphics.js';
 import { disposeGroup } from './scene-utils.js';
 import { slotAt, stackAt, levelOf } from './address.js';
 import { tr } from './i18n.js';
+import { ZONE_COLOR } from './zones.js';
 
 let marker = null;
 let pulse = 0;
@@ -79,16 +80,19 @@ export function updateSlotInfo(S) {
         return;
     }
     const stack = stackAt(S, slot);
-    const byLevel = new Map(stack.map((L) => [levelOf(S, L.bottom), L]));
+    const byLevel = new Map(stack.map((L) => [levelOf(S, L.bottom, slot), L]));
     const max = S.cfg.maxLevels;
     let rows = '';
     for (let lv = max; lv >= 1; lv--) {
         const L = byLevel.get(lv);
-        rows += `<div class="lvl${L ? ' on' : ''}"><span>${slot.id}-${lv}</span><span>${L ? `${Math.round(L.mass)} kg` : tr('slot.empty')}</span></div>`;
+        // pekerjaan staging (simulasi shift): status packing/unpacking
+        const w = L && L.work, wk = !w ? '' : S.time < w.start ? ` · ${tr('work.queued')}` : S.time < w.end ? ` · ${tr(`work.${w.kind}`)} ${Math.round(100 * (S.time - w.start) / (w.end - w.start))}%` : w.kind === 'pack' ? ` · ${tr('work.packed')}` : '';
+        rows += `<div class="lvl${L ? ' on' : ''}"><span>${slot.id}-${lv}</span><span>${L ? `${Math.round(L.mass)} kg${wk}` : tr('slot.empty')}</span></div>`;
     }
     const total = stack.reduce((m, L) => m + L.mass, 0);
     const dist = Math.hypot(slot.x - S.agv.x, slot.z - S.agv.z);
     el.innerHTML = `<div class="slot-head"><span class="addr">${slot.id}</span>`
+        + (slot.zone ? `<span class="tag dim" style="color:${ZONE_COLOR[slot.zone]}">${tr(`tool.${slot.zone}`)}</span>` : '')
         + `<span class="tag ${stack.length ? 'info' : 'dim'}">${stack.length ? tr('slot.levels', { n: stack.length, max }) : tr('slot.emptyTag')}</span></div>`
         + rows
         + (stack.length ? `<div class="kv"><span>${tr('slot.stackMass')}</span><span class="val">${Math.round(total)} kg</span></div>` : '')

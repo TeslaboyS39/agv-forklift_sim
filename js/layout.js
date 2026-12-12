@@ -1,8 +1,11 @@
 // Layout gudang dari parameter.
 // Jalan silang di kedua ujung X, lalu sepanjang Z: jalan | baris | baris | jalan | ...
 // Palet diletakkan dengan sisi panjang searah Z sehingga garpu masuk dari jalan.
+// Slot yang dicat sebagai zona (cfg.zones) mendapat kode zona, lihat zones.js.
 // Tiap baris punya `face`: -1 bila jalan aksesnya di sisi -Z, +1 bila di sisi +Z.
 import { rowLabel } from './address.js';
+import { applyZones } from './zones.js';
+import { applyRacks } from './rack.js';
 
 export function computeLayout(c) {
     const pw = c.pathWidth, d = c.paletteLength, w = c.paletteWidth, g = c.boxGap;
@@ -44,5 +47,5 @@ export function computeLayout(c) {
             });
         }
     });
-    return { aisles, slots, rows, nx, sx, pitch, x0, x1 };
+    return applyRacks(applyZones({ aisles, slots, rows, nx, sx, pitch, x0, x1 }, c.zones), c);
 }

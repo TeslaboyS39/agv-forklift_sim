@@ -63,7 +63,7 @@ export function initTaskUi({ getSim, notify }) {
         const S = getSim();
         if (!S || !S.selected) return;
         const st = stackAt(S, S.selected);
-        from.value = st.length ? `${S.selected.id}-${levelOf(S, st[st.length - 1].bottom)}` : S.selected.id;
+        from.value = st.length ? `${S.selected.id}-${levelOf(S, st[st.length - 1].bottom, S.selected)}` : S.selected.id;
     });
     $('btnSetTo').addEventListener('click', () => {
         const S = getSim();

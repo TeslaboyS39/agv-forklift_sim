@@ -28,7 +28,9 @@ export function buildOccupancy(S, margin = MARGIN) {
     for (let j = 0; j < nz; j++) {
         for (let i = 0; i < nx; i++) if (i < m || j < m || i >= nx - m || j >= nz - m) occ[j * nx + i] = 1;
     }
-    const solids = [...S.loads.filter((L) => !L.carried), ...(S.obstacles || [])];   // palet + pile charger
+    // palet + pile charger + tiang rak (beam tidak: berada di dalam baris rak yang ditutup blockStorage,
+    // dan garpu/muatan saat berjalan lewat di bawah beam level 2)
+    const solids = [...S.loads.filter((L) => !L.carried), ...(S.obstacles || []).filter((ob) => !ob.y0)];
     for (const L of solids) {
         const o = L.o, hx = o.hx + margin, hz = o.hz + margin;
         const ex = hx * Math.abs(o.c) + hz * Math.abs(o.s), ez = hx * Math.abs(o.s) + hz * Math.abs(o.c);
@@ -42,7 +44,9 @@ export function buildOccupancy(S, margin = MARGIN) {
             }
         }
     }
-    if (S.cfg.routeMode === 'strict') blockStorage(S, occ, nx, nz, x0, z0, margin);
+    // Mode strict: semua slot ditutup. Baris rak selalu ditutup (AGV tidak bisa menerobos di bawah beam).
+    const strict = S.cfg.routeMode === 'strict';
+    if (strict || S.layout.rack.rows) blockStorage(S, occ, nx, nz, x0, z0, margin, strict ? null : (sl) => sl.rack);
     return { occ, nx, nz, x0, z0 };
 }
 
@@ -51,19 +55,25 @@ export function buildOccupancy(S, margin = MARGIN) {
 // antar baris yang saling membelakangi ikut ditutup; sisi muka slot (menghadap jalan) tidak diperlebar.
 // Slot yang sedang ditempati AGV (bodi/garpu/muatan) dikecualikan supaya AGV bisa keluar dari slot
 // setelah mengambil / meletakkan palet; masuk ke slot tetap ditangani docking di autopilot.
-function blockStorage(S, occ, nx, nz, x0, z0, margin) {
+// only(sl) opsional: hanya slot yang lolos filter ini yang ditutup (dipakai untuk baris rak).
+function blockStorage(S, occ, nx, nz, x0, z0, margin, only = null) {
     const d = S.dim, g = S.cfg.boxGap, a = S.agv;
     const pts = [];
     for (let s = -d.L / 2; s <= d.L / 2 + MAST_T + d.forkLen + 1e-9; s += 0.2) pts.push(toWorld(a.x, a.z, a.yaw, s, 0));
     const clear = d.W / 2 + margin + 0.1;
-    const near = (sl) => pts.some(([x, z]) => Math.abs(x - sl.x) <= d.pw / 2 + clear && Math.abs(z - sl.z) <= d.pd / 2 + clear);
+    // Slot rak: hanya slot yang benar-benar dilalui garis tengah AGV yang dibebaskan, supaya rute tidak
+    // mengayunkan garpu / bodi ke bay rak tetangga (ada beam di atasnya)
+    const near = (sl) => {
+        const c = sl.rack ? margin + 0.1 : clear;
+        return pts.some(([x, z]) => Math.abs(x - sl.x) <= d.pw / 2 + c && Math.abs(z - sl.z) <= d.pd / 2 + c);
+    };
     const fill = (xa, xb, za, zb) => {
         const i0 = Math.max(0, Math.floor((xa - x0) / RES)), i1 = Math.min(nx - 1, Math.floor((xb - x0) / RES));
         const j0 = Math.max(0, Math.floor((za - z0) / RES)), j1 = Math.min(nz - 1, Math.floor((zb - z0) / RES));
         for (let j = j0; j <= j1; j++) occ.fill(1, j * nx + i0, j * nx + i1 + 1);
     };
     for (const sl of S.layout.slots) {
-        if (near(sl)) continue;
+        if ((only && !only(sl)) || near(sl)) continue;
         const back = g / 2 + margin;   // sisi belakang slot (menuju baris pasangannya)
         const za = sl.face > 0 ? sl.z - d.pd / 2 - back : sl.z - d.pd / 2 - margin;
         const zb = sl.face > 0 ? sl.z + d.pd / 2 + margin : sl.z + d.pd / 2 + back;

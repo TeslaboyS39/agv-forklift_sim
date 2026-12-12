@@ -3,7 +3,7 @@ import { $ } from './utils.js';
 import { DT } from './constants.js';
 import { readConfig, validate } from './config.js';
 import { renderer, scene, camera } from './graphics.js';
-import { buildWorld } from './world.js';
+import { buildWorld, spawnLoad, removeLoad, openDoor, animateDoors, syncWork } from './world.js';
 import { step, findCollision, agvShapes } from './physics.js';
 import { syncVisuals } from './view.js';
 import { updateHud, setInfo, warn, showNotice } from './hud.js';
@@ -17,12 +17,14 @@ import { initTaskUi, updateTaskUi, resetTaskUi } from './tasks-ui.js';
 import { resetPathView, updatePathView } from './path-view.js';
 import { initViewCube, updateViewCube, renderViewCube, showViewCube, refreshViewCubeLabels } from './viewcube.js';
 import { tr, initLangSwitch, onLangChange } from './i18n.js';
-import { initPreview, renderPreview, getChargers } from './preview.js';
+import { initPreview, renderPreview, getChargers, getZones, getRackRows } from './preview.js';
 import { tickBattery } from './battery.js';
 import { initEnergyUi, resetEnergyUi, updateEnergyUi } from './energy-ui.js';
+import { tickShift } from './shift.js';
+import { initShiftUi, updateShiftUi, openReport } from './shift-ui.js';
 
 let S = null;   // state simulasi aktif
-let simSpeed = 1;       // pengali waktu simulasi (1x..50x)
+let simSpeed = 1;       // pengali waktu simulasi (1x..200x)
 let simPaused = false;  // jeda dari tombol di bar atas (terpisah dari S.paused saat form terbuka)
 const STEP_BUDGET_MS = 30;   // batas waktu fisika per frame; sisa waktu dibuang bila PC tidak sanggup
 
@@ -75,6 +77,8 @@ function startSimulation(e) {
     e.preventDefault();
     const cfg = readConfig();
     cfg.chargers = getChargers();
+    cfg.zones = getZones();
+    cfg.rackRows = getRackRows();
     const { errors, warnings, layout } = validate(cfg);
     if (errors.length) {
         $('formMsg').innerHTML = errors.map((x) => `<div class="err">&#10007; ${x}</div>`).join('');
@@ -83,7 +87,11 @@ function startSimulation(e) {
     $('formMsg').innerHTML = '';
     S = buildWorld(cfg, layout);
     S.auto = createAuto();
-    S.notify = (msg, kind) => { S.lastNotice = msg; warn(msg, kind); };
+    // Saat shift berjalan, notifikasi info (tugas selesai, ambil/letakkan) disembunyikan agar tidak membanjiri layar
+    S.notify = (msg, kind) => { S.lastNotice = msg; if (!(kind === 'info' && S.shift && S.shift.running)) warn(msg, kind); };
+    S.spawnLoad = (slot, bottom, mass, sup) => spawnLoad(S, slot, bottom, mass, sup);
+    S.removeLoad = (L) => removeLoad(S, L);
+    S.openDoor = openDoor;
     syncVisuals(S, 0);
     resetCamera(S);
     setInfo(S);
@@ -95,6 +103,7 @@ function startSimulation(e) {
     updateTaskUi(S);
     resetEnergyUi(S);
     updateEnergyUi(S);
+    updateShiftUi(S);
     updateStatusBar();
     showSetup(false);
     showNotice(warnings);
@@ -107,10 +116,10 @@ function drainEvents() {
         const what = e.count > 1 ? tr('ev.many', { n: e.count }) : tr('ev.one');
         if (e.type === 'pick') {
             S.carriedFrom = addr;
-            warn(tr('ev.pick', { what, addr }), 'info');
+            if (!(S.shift && S.shift.running)) warn(tr('ev.pick', { what, addr }), 'info');
         } else {
             S.carriedFrom = null;
-            warn(tr('ev.place', { what, addr }), 'info');
+            if (!(S.shift && S.shift.running)) warn(tr('ev.place', { what, addr }), 'info');
         }
     }
 }
@@ -128,7 +137,6 @@ $('speedSeg').addEventListener('click', (e) => {
     if (b) setSimSpeed(+b.dataset.speed);
 });
 $('btnPause').addEventListener('click', () => setSimPaused(!simPaused));
-$('routeSeg').addEventListener('click', () => updateStatusBar());
 applyUi();
 initViewCube();
 
@@ -149,6 +157,7 @@ onLangChange(() => {
     updateSlotInfo(S);
     updateHud(S, keys);
     updateEnergyUi(S);
+    updateShiftUi(S);
 });
 initInput({
     getSim: () => S,
@@ -162,6 +171,11 @@ initInput({
 });
 initTaskUi({ getSim: () => S, notify: (m) => warn(m) });
 initEnergyUi({ getSim: () => S, notify: (m) => warn(m), onChange: () => { updateTaskUi(S); updateEnergyUi(S); } });
+initShiftUi({
+    getSim: () => S,
+    onStart: () => { updateTaskUi(S); if (simSpeed < 20) setSimSpeed(20); warn(tr('sh.started'), 'info'); },
+    onChange: () => updateTaskUi(S),
+});
 setSimSpeed(1);
 setSimPaused(false);
 initMinimap({ getSim: () => S, onSelect: (slot) => selectSlot(S, slot) });
@@ -169,6 +183,7 @@ initSelection({ getSim: () => S, onSelect: (slot) => selectSlot(S, slot) });
 
 // Satu langkah tetap: autopilot (bila aktif) lalu fisika.
 function simStep(dt) {
+    tickShift(S, dt);
     tickAuto(S, dt);
     step(S, keys, dt);
     tickBattery(S, dt);
@@ -189,11 +204,14 @@ function loop(now) {
             if (performance.now() - t0 > STEP_BUDGET_MS) { acc = 0; break; }   // PC tidak sanggup: perlambat
         }
         drainEvents();
+        if (S.shift && S.shift.finished && !S.shift.reported) { S.shift.reported = true; updateShiftUi(S); warn(tr('sh.done'), 'info'); openReport(); }
         syncVisuals(S, dt);
+        animateDoors(dt * Math.min(simSpeed, 4));
+        if (S.shift) syncWork(S);
         animateSelection(dt);
         drawMinimap(S);
         updatePathView(S);
-        if (frame++ % 5 === 0) { updateHud(S, keys); updateSlotInfo(S); updateTaskUi(S); updateEnergyUi(S); }
+        if (frame++ % 5 === 0) { updateHud(S, keys); updateSlotInfo(S); updateTaskUi(S); updateEnergyUi(S); updateShiftUi(S); updateStatusBar(); }
     }
     updateViewCube(dt);
     updateCamera(S);
@@ -211,6 +229,7 @@ window.__agvSim = {
     startAuto: () => startAuto(S),
     pauseAuto: () => pauseAuto(S),
     requestCharge: () => requestCharge(S),
+    tickShift: (dt) => tickShift(S, dt),
     setSimSpeed: (v) => setSimSpeed(v),
     findCollision: (p, forkY) => findCollision(S, p, forkY),
     agvShapes: (p, forkY) => agvShapes(S, p, forkY),

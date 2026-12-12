@@ -4,6 +4,8 @@ import { DECK_T, MAST_T, PALLET_MASS } from './constants.js';
 import { computeLayout } from './layout.js';
 import { tr } from './i18n.js';
 import { chargerProblem } from './chargers.js';
+import { palletSpec, pickSpread, lateralSlack } from './pallet.js';
+import { rackPitch, MIN_RACK_GAP } from './rack.js';
 
 // id input di form; label untuk pesan error ada di i18n.js sebagai 'f.<id>'
 export const FIELDS = [
@@ -18,6 +20,9 @@ export function readConfig() {
     const c = {};
     for (const f of FIELDS) c[f] = parseFloat($(f).value);
     c.routeMode = $('routeMode').value === 'strict' ? 'strict' : 'shortcut';   // rute autopilot, lihat planner.js:blockStorage
+    c.palletType = $('palletType').value === '4way' ? '4way' : '2way';          // lihat pallet.js
+    c.palletRunners = parseInt($('palletRunners').value, 10) || 3;
+    c.storageFormat = ['rack', 'hybrid'].includes($('storageFormat').value) ? $('storageFormat').value : 'ground';   // lihat rack.js
     return c;
 }
 
@@ -28,17 +33,23 @@ export function deriveDims(c) {
     const axleX = L / 2 - wheelR - 0.05;      // poros depan (penggerak, tidak berbelok)
     const rearX = -L / 2 + wheelR + 0.05;     // poros belakang (kemudi)
     const loadH = c.palletHeight + c.boxHeight;
-    const tineW = clamp(c.paletteWidth * 0.12, 0.05, 0.15);
+    const tineW = clamp(c.paletteWidth * 0.08, 0.04, 0.12);
+    // Jarak antar-garpu menyesuaikan celah palet (fork positioner); fallback lama bila tidak ada celah yang muat
+    const pallet = palletSpec(c);
+    const target = Math.min(c.paletteWidth * 0.5, W * 0.8);
+    const fit = pickSpread(pallet.x.gaps, tineW, target);
     return {
+        pallet, spreadFits: fit !== null,
         L, W, H, wheelR, axleX, rearX, wheelbase: Math.max(0.3, axleX - rearX),
         mastH: Math.max(H * 1.2, 1.6),
         carriageH: clamp(H * 0.5, 0.5, 0.9),
         forkLen: c.paletteLength * 0.95,
         tineW,
-        spread: Math.max(Math.min(c.paletteWidth * 0.5, W * 0.8), tineW * 2),
+        spread: fit !== null ? fit : Math.max(target, tineW * 2),
         pd: c.paletteLength, pw: c.paletteWidth, ph: c.palletHeight, bh: c.boxHeight, loadH,
         pocketTop: c.palletHeight - DECK_T,
-        maxLift: (c.maxLevels - 1) * loadH + 0.35,
+        // Rak: level lebih renggang (beam + clearance), jadi tinggi angkat maksimum mengikuti pitch rak
+        maxLift: (c.maxLevels - 1) * (c.storageFormat && c.storageFormat !== 'ground' ? rackPitch(c) : loadH) + 0.35,
         AL: c.areaLength, AW: c.areaWidth,
     };
 }
@@ -58,10 +69,20 @@ export function validate(c) {
     if (c.agvHeight < 0.4) errors.push(tr('v.agvH'));
     if (c.agvWidth + 0.2 > c.pathWidth) errors.push(tr('v.aisle'));
     const d = deriveDims(c);
+    if (!d.spreadFits) errors.push(tr('v.palletGaps', { n: d.pallet.n }));
+    else {
+        if (d.spread > d.W * 1.1) warnings.push(tr('v.spreadWide', { s: d.spread.toFixed(2) }));
+        const slack = lateralSlack(d.pallet.x.gaps, d.spread, d.tineW);
+        if (slack < 0.03) warnings.push(tr('v.palletTight', { cm: (slack * 100).toFixed(1) }));
+    }
     const totalLen = d.L + MAST_T + d.forkLen;
     if (c.areaWidth < totalLen + 0.6) errors.push(tr('v.areaW', { need: (totalLen + 0.6).toFixed(2) }));
     const layout = computeLayout(c);
     if (!layout.slots.length) errors.push(tr('v.noSlots'));
+    if (c.storageFormat !== 'ground' && c.boxGap < MIN_RACK_GAP) errors.push(tr('v.rackGap', { min: MIN_RACK_GAP.toFixed(2) }));
+    if (c.storageFormat === 'hybrid' && !layout.rack.rows) warnings.push(tr('v.noRackRows'));
+    const zc = layout.zoneCount;
+    if (layout.slots.length && zc.in + zc.out + zc.stg === layout.slots.length) warnings.push(tr('v.noStorage'));
     const turnNeed = totalLen + 0.3;
     if (c.pathWidth < turnNeed) warnings.push(tr('v.turn', { need: turnNeed.toFixed(2) }));
     // Mode otomatis: AGV + muatan harus bisa berputar di jalan (diagonal footprint + ruang aman)

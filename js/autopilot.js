@@ -15,6 +15,9 @@ import { collectChain, effectiveCapacity } from './physics.js';
 import { stackAt, levelOf } from './address.js';
 import { tr } from './i18n.js';
 import { chargerAt, nearestCharger } from './battery.js';
+import { lateralSlack } from './pallet.js';
+import { zoneOfPrefix, pickZoneSlot, ZONE_PREFIX } from './zones.js';
+import { levelBottom } from './rack.js';
 
 const DEG = Math.PI / 180;
 const PRE_GAP = 0.25;          // jarak ujung garpu / muatan ke muka slot saat siap masuk (m)
@@ -51,16 +54,22 @@ export function createAuto() {
 // ----------------------------------------------------------------------
 const ADDR_RE = /^\s*([A-Za-z]+)\s*-?\s*(\d+)\s*(?:-\s*(\d+))?\s*$/;
 
-// "A-05-2", "a5-2", "B-07" -> { slot, level|null } atau { error }.
+// "A-05-2", "a5-2", "B-07", "IN-03-1" -> { slot, level|null }; kode zona saja ("IN", "OUT", "STG")
+// -> { zone } (slot dipilih saat tugas mulai, lihat pickZoneSlot); atau { error }.
 export function parseAddress(S, text) {
+    const zone = zoneOfPrefix(text);
+    if (zone) {
+        if (!S.layout.zoneCount[zone]) return { error: tr('ap.noZone', { zone: ZONE_PREFIX[zone] }) };
+        return { zone, level: null };
+    }
     const m = ADDR_RE.exec(text || '');
     if (!m) return { error: tr('ap.badAddr', { text: text || '' }) };
-    const lay = S.layout, label = m[1].toUpperCase(), bay = +m[2];
-    const ri = lay.rows.findIndex((r) => r.label === label);
-    if (ri < 0 || bay < 1 || bay > lay.nx) return { error: tr('ap.noSlot', { slot: `${label}-${m[2]}` }) };
+    const label = m[1].toUpperCase();
+    const slot = S.layout.byKey.get(`${label}|${+m[2]}`);
+    if (!slot) return { error: tr('ap.noSlot', { slot: `${label}-${m[2]}` }) };
     const level = m[3] ? +m[3] : null;
     if (level !== null && (level < 1 || level > S.cfg.maxLevels)) return { error: tr('ap.badLevel', { max: S.cfg.maxLevels }) };
-    return { slot: lay.slots[ri * lay.nx + bay - 1], level };
+    return { slot, level };
 }
 
 export function addTask(S, fromText, toText) {
@@ -68,12 +77,23 @@ export function addTask(S, fromText, toText) {
     if (from.error) return { error: tr('ap.from', { msg: from.error }) };
     const to = parseAddress(S, toText);
     if (to.error) return { error: tr('ap.to', { msg: to.error }) };
-    if (from.slot === to.slot) return { error: tr('ap.same') };
+    if (from.slot && from.slot === to.slot) return { error: tr('ap.same') };
+    if (from.zone && from.zone === to.zone) return { error: tr('ap.sameZone') };
     const A = S.auto;
-    const fmt = (p) => p.slot.id + (p.level ? `-${p.level}` : '');
+    const fmt = (p) => (p.zone ? `${ZONE_PREFIX[p.zone]}*` : p.slot.id + (p.level ? `-${p.level}` : ''));
     const task = { id: ++A.seq, from, to, label: `${fmt(from)} → ${fmt(to)}`, status: 'wait', msg: '' };
     A.queue.push(task);
     return { task };
+}
+
+// Tugas dari slot yang sudah diketahui (dipakai simulasi shift). from/to = { slot, level|null } atau
+// { zone }; meta ikut disimpan di task.shift.
+export function pushTask(S, from, to, meta = null) {
+    const A = S.auto;
+    const fmt = (p) => (p.carried ? 'AGV' : p.zone ? `${ZONE_PREFIX[p.zone]}*` : p.slot.id + (p.level ? `-${p.level}` : ''));
+    const task = { id: ++A.seq, from, to, label: `${fmt(from)} → ${fmt(to)}`, status: 'wait', msg: '', shift: meta };
+    A.queue.push(task);
+    return task;
 }
 
 export function removeTask(S, id) {
@@ -89,11 +109,26 @@ export const clearFinished = (S) => { S.auto.queue = S.auto.queue.filter((t) => 
 function resolveTask(S, t) {
     const d = S.dim, c = S.cfg;
     const pocket = d.pocketTop - TINE_T;
+    if (t.from.carried) return resolveCarried(S, t, pocket);
     if (S.carried.length) return { error: tr('ap.stillCarrying') };
+    // Tugas berbasis zona: pilih slot sekarang (kondisi gudang saat tugas mulai)
+    if (t.from.zone) {
+        const s = pickZoneSlot(S, t.from.zone, 'pick');
+        if (!s) return { error: tr('ap.zoneEmpty', { zone: ZONE_PREFIX[t.from.zone] }) };
+        t.from = { ...t.from, slot: s };
+    }
+    if (t.to.zone) {
+        const src0 = stackAt(S, t.from.slot);
+        const L0 = t.from.level ? src0.find((M) => levelOf(S, M.bottom, t.from.slot) === t.from.level) : src0[src0.length - 1];
+        const s = pickZoneSlot(S, t.to.zone, 'place', L0 ? collectChain(S, L0).length : 1);
+        if (!s) return { error: tr('ap.zoneFull', { zone: ZONE_PREFIX[t.to.zone] }) };
+        t.to = { ...t.to, slot: s };
+    }
+    if (t.from.slot === t.to.slot) return { error: tr('ap.same') };
 
     const src = stackAt(S, t.from.slot);
     if (!src.length) return { error: tr('ap.srcEmpty', { slot: t.from.slot.id }) };
-    const L = t.from.level ? src.find((M) => levelOf(S, M.bottom) === t.from.level) : src[src.length - 1];
+    const L = t.from.level ? src.find((M) => levelOf(S, M.bottom, t.from.slot) === t.from.level) : src[src.length - 1];
     if (!L) return { error: tr('ap.noPallet', { addr: `${t.from.slot.id}-${t.from.level}` }) };
     if (angleDiffMod(L.yaw, Math.PI / 2) > 4 * DEG) return { error: tr('ap.srcSkewed') };
     const chain = collectChain(S, L);
@@ -103,12 +138,24 @@ function resolveTask(S, t) {
     if (mass > capPick) return { error: tr('ap.overCap', { kg: Math.round(mass), n: chain.length, cap: Math.round(capPick) }) };
 
     const dst = stackAt(S, t.to.slot);
-    const top = dst[dst.length - 1] || null;
-    const level = top ? levelOf(S, top.bottom) + 1 : 1;
-    if (t.to.level && t.to.level !== level) return { error: tr('ap.wrongLevel', { addr: `${t.to.slot.id}-${t.to.level}`, lvl: level }) };
-    if (level + chain.length - 1 > c.maxLevels) return { error: tr('ap.overLevels', { slot: t.to.slot.id, max: c.maxLevels }) };
-    if (top && angleDiffMod(top.yaw, Math.PI / 2) > 4 * DEG) return { error: tr('ap.dstSkewed') };
-    const h = top ? top.bottom + d.loadH : 0;
+    let top = dst[dst.length - 1] || null, level, h;
+    if (t.to.slot.rack) {
+        // Rak selektif: satu palet per level; pakai level yang diminta, atau level kosong terendah
+        if (chain.length > 1) return { error: tr('ap.rackStack') };
+        const used = new Set(dst.map((M) => levelOf(S, M.bottom, t.to.slot)));
+        level = t.to.level || 1;
+        if (!t.to.level) while (used.has(level)) level++;
+        if (used.has(level)) return { error: tr('ap.rackLevelUsed', { addr: `${t.to.slot.id}-${level}` }) };
+        if (level > c.maxLevels) return { error: tr('ap.rackFull', { slot: t.to.slot.id }) };
+        h = levelBottom(S, t.to.slot, level);
+        top = null;   // tujuan docking = pusat slot, bukan palet di bawahnya
+    } else {
+        level = top ? levelOf(S, top.bottom, t.to.slot) + 1 : 1;
+        if (t.to.level && t.to.level !== level) return { error: tr('ap.wrongLevel', { addr: `${t.to.slot.id}-${t.to.level}`, lvl: level }) };
+        if (level + chain.length - 1 > c.maxLevels) return { error: tr('ap.overLevels', { slot: t.to.slot.id, max: c.maxLevels }) };
+        if (top && angleDiffMod(top.yaw, Math.PI / 2) > 4 * DEG) return { error: tr('ap.dstSkewed') };
+        h = top ? top.bottom + d.loadH : 0;
+    }
     const placeFork = h + LIFT_CLEAR + pocket;
     if (placeFork > d.maxLift + 1e-6) return { error: tr('ap.tooHigh', { h: d.maxLift.toFixed(2) }) };
     const capPlace = effectiveCapacity(S, d.pd / 2, placeFork);
@@ -116,12 +163,44 @@ function resolveTask(S, t) {
 
     return {
         L, chain, mass, h,
-        srcAddr: `${t.from.slot.id}-${levelOf(S, L.bottom)}`,
+        srcAddr: `${t.from.slot.id}-${levelOf(S, L.bottom, t.from.slot)}`,
         dstAddr: `${t.to.slot.id}-${level}`,
         srcT: { x: L.x, z: L.z }, srcFr: frame(t.from.slot.face),
         dstT: top ? { x: top.x, z: top.z } : { x: t.to.slot.x, z: t.to.slot.z }, dstFr: frame(t.to.slot.face),
         pickHeight: L.bottom + pocket / 2,
         pickFork,
+        placeFork,
+    };
+}
+
+// Tugas pemulihan simulasi shift: palet yang masih di garpu (setelah tugas gagal) diletakkan di t.to.
+function resolveCarried(S, t, pocket) {
+    const d = S.dim, c = S.cfg;
+    if (!S.carried.length) return { error: tr('ap.nothingCarried') };
+    const chain = S.carried.map((q) => q.load), L = chain[0];
+    const mass = chain.reduce((m, M) => m + M.mass, 0);
+    const dst = stackAt(S, t.to.slot);
+    let top = dst[dst.length - 1] || null, level, h;
+    if (t.to.slot.rack) {
+        if (chain.length > 1) return { error: tr('ap.rackStack') };
+        const used = new Set(dst.map((M) => levelOf(S, M.bottom, t.to.slot)));
+        level = 1;
+        while (used.has(level)) level++;
+        if (level > c.maxLevels) return { error: tr('ap.rackFull', { slot: t.to.slot.id }) };
+        h = levelBottom(S, t.to.slot, level);
+        top = null;
+    } else {
+        level = top ? levelOf(S, top.bottom, t.to.slot) + 1 : 1;
+        if (level + chain.length - 1 > c.maxLevels) return { error: tr('ap.overLevels', { slot: t.to.slot.id, max: c.maxLevels }) };
+        h = top ? top.bottom + d.loadH : 0;
+    }
+    const placeFork = h + LIFT_CLEAR + pocket;
+    if (placeFork > d.maxLift + 1e-6) return { error: tr('ap.tooHigh', { h: d.maxLift.toFixed(2) }) };
+    return {
+        L, chain, mass, h, recover: true, phase: 'recover',
+        lx: S.carried[0].lx, lz: S.carried[0].lz, dy: S.carried[0].dy,
+        srcAddr: '-', dstAddr: `${t.to.slot.id}-${level}`,
+        dstT: top ? { x: top.x, z: top.z } : { x: t.to.slot.x, z: t.to.slot.z }, dstFr: frame(t.to.slot.face),
         placeFork,
     };
 }
@@ -235,15 +314,23 @@ function axisErr(S, T, fr, lat = 0) {
     };
 }
 
+// Toleransi kelurusan saat mengambil: garpu harus tetap di celah antar stringer/blok sepanjang
+// masuknya, jadi geser lateral + simpangan ujung garpu akibat yaw harus muat di sisa celah.
+function pickTol(d) {
+    const slack = Math.max(0.004, lateralSlack(d.pallet.x.gaps, d.spread, d.tineW));
+    return { lat: Math.min(ALIGN_LAT, slack * 0.6), yaw: Math.min(ALIGN_YAW, Math.atan(slack * 0.5 / d.forkLen)) };
+}
+
 // Tahap dekat -> cek lurus -> (mundur & ulangi | masuk). Mengembalikan true saat sudah masuk penuh.
-function dock(S, J, T, fr, entry, final, lat, vIn) {
+// tol = { lat, yaw } toleransi kelurusan sebelum masuk (bawaan ALIGN_LAT / ALIGN_YAW).
+function dock(S, J, T, fr, entry, final, lat, vIn, tol = { lat: ALIGN_LAT, yaw: ALIGN_YAW }) {
     const key = 'dock';
     if (!J[key]) J[key] = { stage: 'approach', tries: 0 };
     const D = J[key];
     if (D.stage === 'approach') {
         if (!lineTick(S, T, fr, entry, 1, 0.3, lat)) return false;
         const e = axisErr(S, T, fr, lat);
-        if (Math.abs(e.lat) <= ALIGN_LAT && Math.abs(e.yaw) <= ALIGN_YAW) D.stage = 'enter';
+        if (Math.abs(e.lat) <= tol.lat && Math.abs(e.yaw) <= tol.yaw) D.stage = 'enter';
         else if (++D.tries > MAX_REALIGN) { D.stage = 'enter'; }
         else { D.stage = 'back'; D.backTo = entry - 0.6; }
         J.sub = D.stage;
@@ -306,7 +393,9 @@ function fail(S, msg) {
     S.notify(tr('ap.failed', { label: t.label, msg }));
     A.job = null;
     setPath(S, null);
-    pauseAuto(S);
+    // Simulasi shift: tugas gagal dicatat lalu lanjut (palet yang masih di garpu diletakkan oleh tugas
+    // pemulihan dari shift.js); hanya berhenti bila tugas pemulihan itu sendiri gagal
+    if (!(S.shift && S.shift.running) || (S.carried.length && t.from.carried)) pauseAuto(S);
 }
 
 // ----------------------------------------------------------------------
@@ -459,12 +548,15 @@ export function tickAuto(S, dt = DT) {
     if (!A.job) {
         const t = A.queue.find((x) => x.status === 'wait');
         if (!t) {
+            // Simulasi shift berjalan: tunggu tugas berikutnya dari dispatcher (shift.js), jangan berhenti
+            if (S.shift && S.shift.running) { ctrl.speed = 0; return; }
             pauseAuto(S);
             S.notify(tr('ap.allDone'), 'info');
             return;
         }
         const r = resolveTask(S, t);
         A.job = { task: t, phase: 'plan-pick', gen: null, F: null, replans: 0, blockedT: 0, ...r };
+        if (r.recover) { A.job.x0 = a.x; A.job.z0 = a.z; S.forkTarget = Math.min(d.maxLift, a.forkY + 0.06); }
         t.status = 'run';
         t.msg = '';
         t.elapsed = 0;   // s waktu simulasi, tanpa waktu merencanakan rute (bergantung kecepatan PC)
@@ -553,7 +645,7 @@ export function tickAuto(S, dt = DT) {
             if (waitFork()) J.phase = 'insert-pick';
             return;
         case 'insert-pick':
-            if (dock(S, J, J.srcT, J.srcFr, -(d.pd / 2 + ENTRY_GAP + tipX), -(d.pd / 2 + FINAL_GAP + d.L / 2 + MAST_T), 0, 0.25)) {
+            if (dock(S, J, J.srcT, J.srcFr, -(d.pd / 2 + ENTRY_GAP + tipX), -(d.pd / 2 + FINAL_GAP + d.L / 2 + MAST_T), 0, 0.25, pickTol(d))) {
                 S.forkTarget = J.pickFork;
                 J.phase = 'lift';
             }
@@ -580,6 +672,19 @@ export function tickAuto(S, dt = DT) {
         case 'lower-travel':
             ctrl.speed = 0;
             if (waitFork()) J.phase = 'plan-place';
+            return;
+        case 'recover':
+            // angkat sedikit (bebas dari tumpuan), lalu mundur lurus ~1 palet keluar dari slot
+            if (!waitFork()) { ctrl.speed = 0; return; }
+            ctrl.steer = 0;
+            ctrl.speed = -0.3;
+            J.blockedT = S.blockedT > 0 ? J.blockedT + dt : 0;
+            if (Math.hypot(a.x - J.x0, a.z - J.z0) > d.pd + 0.3 || J.blockedT > 1.0) {
+                ctrl.speed = 0;
+                J.blockedT = 0;
+                S.forkTarget = TRAVEL_LOAD - J.dy;
+                J.phase = 'lower-travel';
+            }
             return;
         case 'raise':
             ctrl.speed = 0;

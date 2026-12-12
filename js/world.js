@@ -9,13 +9,18 @@ import { makeAgv } from './agv-model.js';
 import { settleLoad } from './physics.js';
 import { chargerGeom, PILE } from './chargers.js';
 import { createBattery } from './battery.js';
+import { ZONE_COLOR, ZONE_PREFIX, dockDoors } from './zones.js';
+import { BEAM_H, BEAM_D, UPRIGHT_W, UPRIGHT_D, levelBottom } from './rack.js';
+import { obb } from './geometry.js';
 
 let worldGroup = null;   // semua objek dunia, dibuang saat parameter diganti
+let doors = [];          // pintu dock: { zone, x, z, curtain, open, hold } untuk animasi buka/tutup
 
 export function buildWorld(cfg, layout) {
     if (worldGroup) { scene.remove(worldGroup); disposeGroup(worldGroup); }
     worldGroup = new THREE.Group();
     scene.add(worldGroup);
+    doors = [];
     const d = deriveDims(cfg);
 
     buildEnvironment(d, layout);
@@ -36,12 +41,19 @@ export function buildWorld(cfg, layout) {
         S.obstacles.push({ o: g.pile.o, h: PILE.height, kind: 'charger' });
         buildCharger(g, i + 1);
     });
+    buildRacks(S, layout);
 
-    // Isi awal gudang: tiap slot terisi acak 1..maxLevels palet
+    // Isi awal gudang: slot storage terisi acak 1..maxLevels palet; inbound penuh 1 level (barang baru
+    // datang), outbound & staging kosong
     const yaw = Math.PI / 2;   // sisi panjang palet searah Z
     for (const s of layout.slots) {
-        if (Math.random() * 100 >= cfg.fillPercent) continue;
-        const n = 1 + Math.floor(Math.random() * cfg.maxLevels);
+        if (s.zone === 'out' || s.zone === 'stg') continue;
+        if (s.rack) {   // rak: tiap level terisi acak (independen), palet di atas beam
+            for (let k = 1; k <= cfg.maxLevels; k++) if (Math.random() * 100 < cfg.fillPercent) addLoad(S, s.x, s.z, yaw, levelBottom(S, s, k), null);
+            continue;
+        }
+        if (!s.zone && Math.random() * 100 >= cfg.fillPercent) continue;
+        const n = s.zone === 'in' ? 1 : 1 + Math.floor(Math.random() * cfg.maxLevels);
         let below = null;
         for (let k = 0; k < n; k++) below = addLoad(S, s.x, s.z, yaw, k * d.loadH, below);
     }
@@ -136,6 +148,8 @@ function buildEnvironment(d, layout) {
     worldGroup.add(new THREE.LineSegments(slotGeo, new THREE.LineBasicMaterial({ color: 0xd9dde2, transparent: true, opacity: 0.7 })));
 
     buildFloorLabels(d, layout);
+    const doorNo = { in: 0, out: 0 };   // nomor pintu per zona: DOCK IN 1, DOCK OUT 1, ...
+    for (const door of dockDoors(layout, d)) buildDockDoor(d, door, ++doorNo[door.zone]);
 
     // Matahari/bayangan menyesuaikan ukuran area
     const ext = span / 2 + 5;
@@ -157,10 +171,28 @@ function buildFloorLabels(d, layout) {
     g.textAlign = 'center';
     g.textBaseline = 'middle';
 
+    // Zona: lantai diwarnai; staging (area manusia <-> robot) diberi arsir diagonal
+    for (const s of layout.slots) {
+        if (!s.zone) continue;
+        const x0 = px(s.x - d.pw / 2 - 0.05), y0 = py(s.z - d.pd / 2 - 0.05), w = (d.pw + 0.1) * ppm, h = (d.pd + 0.1) * ppm;
+        g.fillStyle = ZONE_COLOR[s.zone] + '40';
+        g.fillRect(x0, y0, w, h);
+        if (s.zone === 'stg') {
+            g.save();
+            g.beginPath();
+            g.rect(x0, y0, w, h);
+            g.clip();
+            g.strokeStyle = ZONE_COLOR.stg + '90';
+            g.lineWidth = 0.04 * ppm;
+            for (let k = -h; k < w; k += 0.25 * ppm) { g.beginPath(); g.moveTo(x0 + k, y0 + h); g.lineTo(x0 + k + h, y0); g.stroke(); }
+            g.restore();
+        }
+    }
+
     // Kode slot, diputar agar terbaca dari jalan aksesnya (atas teks = arah menuju slot)
     g.font = `700 ${Math.min(0.26, d.pw * 0.3) * ppm}px Consolas, monospace`;
-    g.fillStyle = 'rgba(240, 242, 245, 0.95)';
     for (const s of layout.slots) {
+        g.fillStyle = s.zone ? ZONE_COLOR[s.zone] : 'rgba(240, 242, 245, 0.95)';
         g.save();
         g.translate(px(s.x), py(s.z + s.face * (d.pd / 2 + 0.25)));
         if (s.face < 0) g.rotate(Math.PI);
@@ -190,20 +222,182 @@ function buildFloorLabels(d, layout) {
 
 // Geometri & material palet + box, dipakai bersama oleh semua muatan.
 function makeLoadAssets(d) {
-    const sw = d.pw * 0.12;
+    const P = d.pallet, legH = d.ph - DECK_T;
     const box = new THREE.BoxGeometry(d.pd * 0.96, d.bh, d.pw * 0.96);
     return {
         deck: new THREE.BoxGeometry(d.pd, DECK_T, d.pw),
-        stringer: new THREE.BoxGeometry(d.pd, d.ph - DECK_T, sw),
+        // 2-way: stringer utuh; 4-way: blok + papan bawah tipis sepanjang tiap baris blok
+        stringer: new THREE.BoxGeometry(d.pd, legH, P.rw),
+        block: new THREE.BoxGeometry(P.bl, legH - BOTTOM_T, P.rw),
+        bottom: new THREE.BoxGeometry(d.pd, BOTTOM_T, P.rw),
         box,
         boxEdges: new THREE.EdgesGeometry(box),
         tape: new THREE.BoxGeometry(d.pd * 0.96 + 0.004, 0.004, Math.min(0.08, d.pw * 0.1)),
-        sw,
+        legH,
         palletMat: new THREE.MeshStandardMaterial({ color: 0xa97c4f, roughness: 0.9 }),
         boxMats: [0xb8925c, 0xad8752, 0xc09d68, 0xa8824f].map((col) => new THREE.MeshStandardMaterial({ color: col, roughness: 0.85 })),
         tapeMat: new THREE.MeshStandardMaterial({ color: 0x8f6d3e, roughness: 0.5 }),
         edgeMat: new THREE.LineBasicMaterial({ color: 0x6b4f2e }),
     };
+}
+
+// Simulasi shift: palet baru dari truk inbound (mesh dibuat seperti isi awal), lalu massanya diatur.
+export function spawnLoad(S, slot, bottom, mass, supportedBy = null) {
+    const L = addLoad(S, slot.x, slot.z, Math.PI / 2, bottom, supportedBy);
+    L.mass = mass;
+    return L;
+}
+
+// Palet diangkut truk outbound: hapus dari scene dan state.
+export function removeLoad(S, L) {
+    if (L.mesh) worldGroup.remove(L.mesh);
+    S.loads = S.loads.filter((M) => M !== L);
+    for (const M of S.loads) if (M.supportedBy === L) M.supportedBy = null;
+}
+
+// Pekerjaan manusia di staging (shift): bar progres di atas box selama unpacking/packing,
+// lalu box diberi stretch wrap transparan setelah packing selesai. Dipanggil tiap frame.
+const WORK_COLOR = { unpack: 0x338ced, pack: 0xe76624 };
+let workRes = null;
+export function syncWork(S) {
+    const d = S.dim;
+    if (!workRes) {
+        workRes = {
+            bar: new THREE.BoxGeometry(1, 0.025, 0.09),
+            bg: new THREE.MeshBasicMaterial({ color: 0x14171b }),
+            fill: { unpack: new THREE.MeshBasicMaterial({ color: WORK_COLOR.unpack }), pack: new THREE.MeshBasicMaterial({ color: WORK_COLOR.pack }) },
+            wait: new THREE.MeshBasicMaterial({ color: 0x5d656f }),
+            wrapMat: new THREE.MeshStandardMaterial({ color: 0xe8eef5, transparent: true, opacity: 0.35, roughness: 0.25, metalness: 0, depthWrite: false }),
+        };
+    }
+    const R = workRes;
+    for (const L of S.loads) {
+        const w = L.work;
+        if (!w || !L.mesh) continue;
+        const done = S.time >= w.end;
+        if (!L.workBar && !done) {
+            const len = Math.min(d.pw, d.pd) * 0.8, y = d.ph + d.bh + 0.08;
+            const g = new THREE.Group();
+            const bg = new THREE.Mesh(R.bar, R.bg);
+            bg.scale.set(len + 0.04, 1, 1.3);
+            const fill = new THREE.Mesh(R.bar, R.fill[w.kind]);
+            fill.position.y = 0.012;
+            g.add(bg, fill);
+            g.position.y = y;
+            L.mesh.add(g);
+            L.workBar = { g, fill, len, kind: w.kind };
+        }
+        if (L.workBar) {
+            const B = L.workBar;
+            if (done || B.kind !== w.kind) { L.mesh.remove(B.g); L.workBar = null; }
+            else {
+                const p = S.time < w.start ? 0 : (S.time - w.start) / (w.end - w.start);
+                B.fill.material = S.time < w.start ? R.wait : R.fill[w.kind];   // abu-abu = menunggu pekerja
+                const s = Math.max(0.02, S.time < w.start ? 1 : p);
+                B.fill.scale.set(B.len * s, 1, 1);
+                B.fill.position.x = -B.len * (1 - s) / 2;
+            }
+        }
+        if (done && w.kind === 'pack' && !L.wrapped) {
+            const wrap = new THREE.Mesh(S.res.box, R.wrapMat);
+            wrap.scale.set(1.03, 1.02, 1.03);
+            wrap.position.y = d.ph + d.bh / 2;
+            L.mesh.add(wrap);
+            L.wrapped = true;
+        }
+    }
+}
+
+// Buka pintu dock zona terdekat dari (x, z) selama beberapa detik.
+export function openDoor(zone, x, z) {
+    let best = null, bd = Infinity;
+    for (const dr of doors) {
+        if (dr.zone !== zone) continue;
+        const dd = Math.hypot(dr.x - x, dr.z - z);
+        if (dd < bd) { bd = dd; best = dr; }
+    }
+    if (best) best.hold = 4;
+}
+
+// Animasi pintu (per frame, waktu nyata): naik ~1 s, tahan, lalu turun.
+export function animateDoors(dt) {
+    for (const dr of doors) {
+        dr.hold = Math.max(0, dr.hold - dt);
+        const target = dr.hold > 0 ? 1 : 0;
+        if (dr.open === target) continue;
+        dr.open = Math.max(0, Math.min(1, dr.open + Math.sign(target - dr.open) * dt));
+        const s = 1 - 0.88 * dr.open;
+        dr.curtain.scale.y = s;
+        dr.curtain.position.y = dr.H * (1 - s);
+    }
+}
+
+// Rak selektif: tiang biru + beam oranye (InstancedMesh), serta rintangan fisik di S.obstacles:
+// tiang padat dari lantai, beam hanya pada rentang tingginya (garpu/muatan bisa lewat di atas/bawahnya).
+function buildRacks(S, layout) {
+    const R = layout.rack;
+    if (!R || !R.rows) return;
+    const m = new THREE.Matrix4(), q = new THREE.Quaternion(), p = new THREE.Vector3(), sc = new THREE.Vector3();
+    const unit = new THREE.BoxGeometry(1, 1, 1);
+    const ups = new THREE.InstancedMesh(unit, new THREE.MeshStandardMaterial({ color: 0x2f6fb3, roughness: 0.5, metalness: 0.5 }), R.uprights.length);
+    R.uprights.forEach((u, i) => {
+        ups.setMatrixAt(i, m.compose(p.set(u.x, R.height / 2, u.z), q, sc.set(UPRIGHT_W, R.height, UPRIGHT_D)));
+        S.obstacles.push({ o: obb(u.x, u.z, UPRIGHT_W / 2, UPRIGHT_D / 2, 0), y0: 0, h: R.height, kind: 'rack' });
+    });
+    const beams = new THREE.InstancedMesh(unit, new THREE.MeshStandardMaterial({ color: 0xe8741e, roughness: 0.5, metalness: 0.4 }), Math.max(1, R.beams.length));
+    beams.count = R.beams.length;
+    R.beams.forEach((b, i) => {
+        const len = b.x1 - b.x0 - UPRIGHT_W, cx = (b.x0 + b.x1) / 2;
+        beams.setMatrixAt(i, m.compose(p.set(cx, b.top - BEAM_H / 2, b.z), q, sc.set(len, BEAM_H, BEAM_D)));
+        S.obstacles.push({ o: obb(cx, b.z, len / 2, BEAM_D / 2, 0), y0: b.top - BEAM_H, h: b.top, kind: 'rack' });
+    });
+    for (const im of [ups, beams]) { im.castShadow = true; im.receiveShadow = true; worldGroup.add(im); }
+}
+
+// Pintu dock (visual): kusen + header kuning-hitam + rolling door berwarna zona, dan kode di lantai.
+function buildDockDoor(d, door, n) {
+    const grp = new THREE.Group();
+    const horiz = door.wall === 'N' || door.wall === 'S';
+    grp.position.set(door.x, 0, door.z);
+    grp.rotation.y = horiz ? 0 : Math.PI / 2;   // lokal +X = sepanjang dinding
+    const H = 3.0, post = 0.15, hw = door.width / 2;
+    const frameMat = new THREE.MeshStandardMaterial({ color: 0x3a3f46, roughness: 0.6, metalness: 0.4 });
+    const doorMat = new THREE.MeshStandardMaterial({ color: new THREE.Color(ZONE_COLOR[door.zone]).multiplyScalar(0.55), roughness: 0.5, metalness: 0.3 });
+    for (const sg of [-1, 1]) {
+        const p = new THREE.Mesh(new THREE.BoxGeometry(post, H, 0.2), frameMat);
+        p.position.set(sg * (hw + post / 2), H / 2, 0);
+        grp.add(p);
+    }
+    const head = new THREE.Mesh(new THREE.BoxGeometry(door.width + 2 * post, 0.35, 0.22), frameMat);
+    head.position.y = H + 0.175;
+    grp.add(head);
+    // Rolling door: bilah horizontal dalam satu grup "curtain" yang digulung ke atas saat dibuka
+    const curtain = new THREE.Group();
+    for (let y = 0.1; y < H; y += 0.25) {
+        const slat = new THREE.Mesh(new THREE.BoxGeometry(door.width, 0.22, 0.06), doorMat);
+        slat.position.set(0, y + 0.11, 0);
+        curtain.add(slat);
+    }
+    grp.add(curtain);
+    doors.push({ zone: door.zone, x: door.x, z: door.z, curtain, H, open: 0, hold: 0 });
+    shadowAll(grp);
+    worldGroup.add(grp);
+
+    // Kode dock di lantai, di depan pintu
+    const lc = document.createElement('canvas');
+    lc.width = 256; lc.height = 64;
+    const g = lc.getContext('2d');
+    g.fillStyle = ZONE_COLOR[door.zone];
+    g.font = '800 40px Consolas, monospace';
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.fillText(`DOCK ${ZONE_PREFIX[door.zone]} ${n}`, 128, 32);
+    const label = new THREE.Mesh(new THREE.PlaneGeometry(1.6, 0.4), new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(lc), transparent: true, depthWrite: false }));
+    label.rotation.x = -Math.PI / 2;
+    const inward = { N: [0, 1], S: [0, -1], W: [1, 0], E: [-1, 0] }[door.wall];
+    label.position.set(door.x + inward[0] * 0.6, 0.009, door.z + inward[1] * 0.6);
+    if (!horiz) label.rotation.z = Math.PI / 2;
+    worldGroup.add(label);
 }
 
 // Charging station: pile di dinding (rangka abu, panel depan, layar & LED hijau, simbol petir),
@@ -264,17 +458,32 @@ function buildCharger(g, n) {
     worldGroup.add(label);
 }
 
-// Satu muatan = palet (dek + 3 stringer) + box kardus.
+const BOTTOM_T = 0.022;   // tebal papan bawah palet blok (visual saja)
+
+// Satu muatan = palet (dek + stringer / blok sesuai d.pallet) + box kardus.
 function addLoad(S, x, z, yaw, bottom, supportedBy) {
     const d = S.dim, r = S.res;
     const g = new THREE.Group();
     const deck = new THREE.Mesh(r.deck, r.palletMat);
     deck.position.y = d.ph - DECK_T / 2;
     g.add(deck);
-    for (const k of [-1, 0, 1]) {   // stringer: pocket terbuka searah sumbu panjang palet
-        const s = new THREE.Mesh(r.stringer, r.palletMat);
-        s.position.set(0, (d.ph - DECK_T) / 2, k * (d.pw / 2 - r.sw / 2));
-        g.add(s);
+    const P = d.pallet;
+    for (const [z0, z1] of P.x.solids) {
+        const zc = (z0 + z1) / 2;
+        if (P.type === '2way') {   // stringer: pocket terbuka searah sumbu panjang palet
+            const s = new THREE.Mesh(r.stringer, r.palletMat);
+            s.position.set(0, r.legH / 2, zc);
+            g.add(s);
+            continue;
+        }
+        const b = new THREE.Mesh(r.bottom, r.palletMat);
+        b.position.set(0, BOTTOM_T / 2, zc);
+        g.add(b);
+        for (const [x0, x1] of P.z.solids) {   // 3 blok per baris; celah di antaranya = pocket samping
+            const k = new THREE.Mesh(r.block, r.palletMat);
+            k.position.set((x0 + x1) / 2, BOTTOM_T + (r.legH - BOTTOM_T) / 2, zc);
+            g.add(k);
+        }
     }
     const box = new THREE.Mesh(r.box, r.boxMats[Math.floor(Math.random() * r.boxMats.length)]);
     box.position.y = d.ph + d.bh / 2;
