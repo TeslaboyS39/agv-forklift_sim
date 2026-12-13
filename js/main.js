@@ -17,15 +17,18 @@ import { initTaskUi, updateTaskUi, resetTaskUi } from './tasks-ui.js';
 import { resetPathView, updatePathView } from './path-view.js';
 import { initViewCube, updateViewCube, renderViewCube, showViewCube, refreshViewCubeLabels } from './viewcube.js';
 import { tr, initLangSwitch, onLangChange } from './i18n.js';
-import { initPreview, renderPreview, getChargers, getZones, getRackRows, getRoads, getNoGo } from './preview.js';
+import { initPreview, renderPreview, getChargers, getZones, getRackRows, getRoads, getNoGo, getHoles } from './preview.js';
 import { tickBattery } from './battery.js';
 import { initEnergyUi, resetEnergyUi, updateEnergyUi } from './energy-ui.js';
-import { tickShift } from './shift.js';
+import { tickShift, shiftKpis, defaultShiftCfg } from './shift.js';
 import { forEachUnit, bindUnit, saveUnit, otherShapes } from './fleet.js';
-import { initShiftUi, updateShiftUi, openReport, applyShiftCfg } from './shift-ui.js';
-import { initScenario } from './scenario.js';
+import { initShiftUi, updateShiftUi, openReport, showReport, reportOpen, renderReport, applyShiftCfg, applyCostCfg } from './shift-ui.js';
+import { initScenario, collect, applyData } from './scenario.js';
+import { initWelcome, showWelcome, welcomeOpen, renderWelcome } from './welcome.js';
+import { saveRecent, patchRecent, newId, thumbOf } from './projects.js';
 
 let S = null;   // state simulasi aktif
+let project = { id: newId(), name: '' };   // proyek aktif (daftar proyek terakhir di halaman awal)
 let simSpeed = 1;       // pengali waktu simulasi (1x..200x)
 let simPaused = false;  // jeda dari tombol di bar atas (terpisah dari S.paused saat form terbuka)
 const STEP_BUDGET_MS = 30;   // batas waktu fisika per frame; sisa waktu dibuang bila PC tidak sanggup
@@ -42,6 +45,7 @@ function applyUi() {
     localStorage.setItem(UI_KEY, JSON.stringify(ui));
 }
 function openPane(name) {
+    if (reportOpen()) { showReport(false); ui.pane = name; ui.dock = true; applyUi(); return; }   // dari view laporan: buka pane
     if (ui.dock && ui.pane === name) ui.dock = false;
     else { ui.pane = name; ui.dock = true; }
     applyUi();
@@ -76,19 +80,26 @@ function showSetup(show) {
     clearKeys();
 }
 
+// true = simulasi dimulai; false = ada error (ditampilkan di form setup).
 function startSimulation(e) {
-    e.preventDefault();
+    if (e) e.preventDefault();
     const cfg = readConfig();
     cfg.chargers = getChargers();
     cfg.zones = getZones();
     cfg.rackRows = getRackRows();
     cfg.roads = getRoads();
     cfg.noGo = getNoGo();
+    cfg.holes = getHoles();
     const { errors, warnings, layout } = validate(cfg);
     if (errors.length) {
         $('formMsg').innerHTML = errors.map((x) => `<div class="err">&#10007; ${x}</div>`).join('');
-        return;
+        return false;
     }
+    // Simpan ke proyek terakhir (thumbnail hanya bila preview tergambar)
+    project.name = $('projName').value.trim() || tr('wl.untitled');
+    const thumb = thumbOf($('previewMap'));
+    saveRecent({ id: project.id, name: project.name, data: collect(project.name), ...(thumb ? { thumb } : {}) });
+    $('projLabel').textContent = project.name;
     $('formMsg').innerHTML = '';
     S = buildWorld(cfg, layout);
     newAutos();
@@ -112,7 +123,33 @@ function startSimulation(e) {
     updateFleetBar();
     updateStatusBar();
     showSetup(false);
+    showWelcome(false);
+    if (reportOpen()) renderReport();
     showNotice(warnings);
+    return true;
+}
+
+// ----- Halaman awal & proyek -----
+function openSetupFor(name, id = null) {
+    project = { id: id || newId(), name };
+    $('projName').value = name;
+    $('formMsg').innerHTML = '';
+    showWelcome(false);
+    showSetup(true);
+}
+// Ringkasan shift (selesai atau masih berjalan) ke kartu proyek di halaman awal.
+function saveRunKpi() {
+    if (!S || !S.shift) return;
+    const k = shiftKpis(S);
+    patchRecent(project.id, { kpi: { done: k.done, perHour: k.perHour, util: k.util } });
+}
+function goHome() {
+    saveRunKpi();
+    $('setup').style.display = 'none';
+    showViewCube(false);
+    clearKeys();
+    if (S) S.paused = true;
+    showWelcome(true);
 }
 
 // Ubah kejadian fisika (ambil/letakkan) menjadi notifikasi beralamat.
@@ -133,6 +170,9 @@ function drainEvents() {
 $('setupForm').addEventListener('submit', startSimulation);
 $('btnResume').addEventListener('click', () => showSetup(false));
 $('btnSetup').addEventListener('click', () => showSetup(true));
+$('btnHome').addEventListener('click', goHome);
+$('btnSetupHome').addEventListener('click', goHome);
+$('btnReportView').addEventListener('click', () => showReport(!reportOpen()));
 $('btnCam').addEventListener('click', () => toggleFollow(S));
 for (const b of document.querySelectorAll('.rail-btn[data-pane]')) b.addEventListener('click', () => openPane(b.dataset.pane));
 for (const b of document.querySelectorAll('.dock-close')) b.addEventListener('click', () => { ui.dock = false; applyUi(); });
@@ -156,6 +196,8 @@ onLangChange(() => {
     refreshViewCubeLabels();
     renderPreview();
     if ($('formMsg').innerHTML) $('formMsg').innerHTML = '';   // pesan validasi lama masih bahasa sebelumnya
+    if (welcomeOpen()) renderWelcome();
+    if (reportOpen()) renderReport();
     if (!S) return;
     setInfo(S);
     resetTaskUi();
@@ -168,6 +210,7 @@ onLangChange(() => {
 initInput({
     getSim: () => S,
     onToggleCamera: () => toggleFollow(S),
+    onCycleUnit: (dir) => { if (S && S.fleet && S.fleet.length > 1) selectUnit((S.sel + dir + S.fleet.length) % S.fleet.length); },
     onManual: () => {
         if (!S.auto.running) return;
         pauseAuto(S);
@@ -175,7 +218,7 @@ initInput({
         updateTaskUi(S);
     },
 });
-initTaskUi({ getSim: () => S, notify: (m) => warn(m) });
+initTaskUi({ getSim: () => S, notify: (m, k) => warn(m, k), onRecover: () => updateFleetBar() });
 initEnergyUi({ getSim: () => S, notify: (m) => warn(m), onChange: () => { updateTaskUi(S); updateEnergyUi(S); } });
 initShiftUi({
     getSim: () => S,
@@ -195,11 +238,29 @@ initShiftUi({
         setSimPaused(false);
         warn(tr('sh.resetDone'), 'info');
     },
+    openShift: () => { ui.pane = 'shift'; ui.dock = true; applyUi(); },
+    onReportToggle: (on) => { $('btnReportView').classList.toggle('on', on); $('rail').classList.toggle('report-mode', on); },
 });
 initScenario({
     notify: (m) => { $('formMsg').innerHTML = `<div class="ok">&#10003; ${m}</div>`; },
     onShiftLoaded: (c) => applyShiftCfg(c),
+    onCostLoaded: (c) => applyCostCfg(c),
+    getName: () => $('projName').value.trim(),
+    // impor dari form setup = proyek baru dengan nama dari file
+    onImported: (data, file) => { project = { id: newId(), name: data.name || file.replace(/\.json$/i, '') }; $('projName').value = project.name; },
 });
+initWelcome({
+    hasSim: () => Boolean(S),
+    onNew: () => { applyData({ form: {}, preview: {}, shift: defaultShiftCfg() }, 'defaults'); openSetupFor(''); },
+    onTemplate: (t) => { applyData({ form: t.form, preview: t.preview, shift: { ...defaultShiftCfg(), ...(t.shift || {}) } }, 'defaults'); openSetupFor(tr(`tpl.${t.id}`)); },
+    onOpenData: (data, name, id) => { applyData(data); openSetupFor(name, id); },
+    // jalankan langsung dari kartu proyek; bila setup tidak valid, form setup terbuka dengan pesannya
+    onRun: (p) => { applyData(p.data); project = { id: p.id, name: p.name }; $('projName').value = p.name; if (!startSimulation()) openSetupFor(p.name, p.id); },
+    onResume: () => { showWelcome(false); showViewCube(true); if (S) S.paused = false; },
+});
+// Halaman awal saat aplikasi dibuka (form setup lewat "Proyek baru" / template / proyek terakhir)
+$('setup').style.display = 'none';
+showWelcome(true);
 setSimSpeed(1);
 setSimPaused(false);
 initMinimap({ getSim: () => S, onSelect: (slot) => selectSlot(S, slot) });
@@ -223,18 +284,27 @@ function selectUnit(i) {
     updateHud(S, keys); updateTaskUi(S); updateEnergyUi(S); updateFleetBar();
 }
 
-// Chip armada di bar atas: nomor, status, SOC; klik = pilih AGV.
+// Chip armada di bar atas: nomor, status, SOC; klik = pilih AGV ([ / ] di keyboard).
+// Tombol dibuat sekali lalu diperbarui di tempat: innerHTML ulang tiap tick membuat klik hilang bila
+// elemen diganti di antara mousedown dan mouseup.
 function updateFleetBar() {
     const el = $('fleetBar');
     if (!S || !S.fleet || S.fleet.length < 2) { el.innerHTML = ''; el.style.display = 'none'; return; }
     el.style.display = '';
-    el.innerHTML = S.fleet.map((u, i) => {
+    if (el.children.length !== S.fleet.length) {
+        el.innerHTML = S.fleet.map((u, i) => `<button type="button" data-u="${i}"><b>${u.id}</b><i></i></button>`).join('');
+    }
+    S.fleet.forEach((u, i) => {
         const A = u.auto, st = A.charge ? 'chg' : A.job && A.running ? 'run' : A.job ? 'hold' : 'idle';
         const soc = u.batt ? Math.round(u.batt.soc) : 100;
-        return `<button type="button" data-u="${i}" class="${i === S.sel ? 'on' : ''} ${st}" title="${tr('fleet.tip', { n: u.id, st: tr(`fleet.${st}`), soc })}"><b>${u.id}</b><i style="width:${soc}%"></i></button>`;
-    }).join('');
+        const b = el.children[i], cls = `${i === S.sel ? 'on' : ''} ${st}`;
+        if (b.className !== cls) b.className = cls;
+        b.title = tr('fleet.tip', { n: u.id, st: tr(`fleet.${st}`), soc });
+        b.lastChild.style.width = `${soc}%`;
+    });
 }
-$('fleetBar').addEventListener('click', (e) => { const b = e.target.closest('button[data-u]'); if (b) selectUnit(+b.dataset.u); });
+// pointerdown: langsung bereaksi (tidak menunggu mouseup)
+$('fleetBar').addEventListener('pointerdown', (e) => { const b = e.target.closest('button[data-u]'); if (b && e.button === 0) selectUnit(+b.dataset.u); });
 
 // Satu langkah tetap untuk tiap AGV: autopilot (bila aktif), fisika, baterai. Keyboard hanya untuk AGV terpilih.
 const NO_KEYS = {};
@@ -267,7 +337,10 @@ function loop(now) {
             if (performance.now() - t0 > STEP_BUDGET_MS) { acc = 0; break; }   // PC tidak sanggup: perlambat
         }
         drainEvents();
-        if (S.shift && S.shift.finished && !S.shift.reported) { S.shift.reported = true; updateShiftUi(S); warn(tr('sh.done'), 'info'); openReport(); }
+        if (S.shift && S.shift.finished && !S.shift.reported) {
+            S.shift.reported = true; updateShiftUi(S); warn(tr('sh.done'), 'info'); openReport();
+            saveRunKpi();
+        }
         forEachUnit(S, () => syncVisuals(S, dt / (S.fleet ? S.fleet.length : 1)));   // dt dibagi: animasi bersama (beacon) tidak makin cepat
         animateDoors(dt * Math.min(simSpeed, 4));
         if (S.shift) syncWork(S);

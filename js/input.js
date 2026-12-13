@@ -16,7 +16,7 @@ export function clearKeys() {
 
 // getSim: fungsi yang mengembalikan state simulasi aktif (atau null).
 // onManual: dipanggil saat tombol kemudi/garpu ditekan (untuk menjeda mode otomatis).
-export function initInput({ getSim, onToggleCamera, onManual }) {
+export function initInput({ getSim, onToggleCamera, onManual, onCycleUnit }) {
     window.addEventListener('keydown', (e) => {
         const S = getSim();
         if (!S || S.paused) return;
@@ -25,6 +25,8 @@ export function initInput({ getSim, onToggleCamera, onManual }) {
         if ((drive || /^Digit[1-9]$/.test(e.code)) && onManual) onManual();
         if (GAME_KEYS.has(e.code)) { keys[e.code] = true; e.preventDefault(); }
         if (e.code === 'KeyC' && !e.repeat) onToggleCamera();
+        // [ / ] = AGV sebelumnya / berikutnya (armada)
+        if ((e.code === 'BracketLeft' || e.code === 'BracketRight') && onCycleUnit) { onCycleUnit(e.code === 'BracketLeft' ? -1 : 1); e.preventDefault(); }
         const m = /^Digit([1-9])$/.exec(e.code);
         if (m && !setForkLevel(S, +m[1])) warn(tr('ph.maxLevel', { max: S.cfg.maxLevels }));
     });

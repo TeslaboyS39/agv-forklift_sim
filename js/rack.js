@@ -1,6 +1,7 @@
 // Rak palet selektif (fungsi murni, tanpa Three.js).
 // Format gudang cfg.storageFormat: 'ground' (tumpuk di lantai), 'rack' (semua baris rak), 'hybrid'
-// (baris di cfg.rackRows saja). Di baris rak:
+// (cfg.rackRows saja: label baris = seluruh baris, atau kode sel Baris-Bay = blok slot tertentu, sehingga
+// dua blok yang dipisah jalan / lantai kosong bisa berbeda format). Di slot rak:
 //   - level 1 di lantai, level k >= 2 di atas sepasang beam (depan & belakang) setinggi (k-1) * pitch
 //   - satu palet per level (tidak ditumpuk), pitch = tinggi muatan + tebal beam + clearance
 //   - upright (tiang rangka) di celah antar slot setiap BAY_SLOTS palet, di sisi depan & belakang slot
@@ -22,8 +23,9 @@ export function applyRacks(layout, c) {
     const fmt = STORAGE_FORMATS.includes(c.storageFormat) ? c.storageFormat : 'ground';
     const set = new Set(c.rackRows || []);
     const pitch = rackPitch(c), levels = Math.max(1, Math.round(c.maxLevels) || 1);
-    for (const r of layout.rows) r.rack = fmt === 'rack' || (fmt === 'hybrid' && set.has(r.label));
-    for (const s of layout.slots) s.rack = layout.rows[s.row].rack && !s.zone;
+    for (const s of layout.slots) s.rack = !s.zone && (fmt === 'rack' || (fmt === 'hybrid' && (set.has(layout.rows[s.row].label) || set.has(s.cell))));
+    for (const r of layout.rows) r.rack = false;
+    for (const s of layout.slots) if (s.rack) layout.rows[s.row].rack = true;
 
     // Upright & beam: per baris, deretan slot rak yang bersebelahan dibagi per BAY_SLOTS
     const uprights = [], beams = [], half = layout.pitch / 2;

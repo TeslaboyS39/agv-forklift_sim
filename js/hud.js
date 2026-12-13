@@ -22,6 +22,7 @@ function setBar(id, frac, color) {
 
 export function updateHud(S, keys) {
     const a = S.agv, d = S.dim;
+    $('hAgvName').textContent = `AGV-${String(S.unit ? S.unit.id : 1).padStart(2, '0')}`;   // ikut AGV terpilih (armada)
 
     // Penggerak
     $('hSpeed').innerHTML = `${a.v.toFixed(2)} <small>m/s</small>`;

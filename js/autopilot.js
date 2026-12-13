@@ -32,6 +32,7 @@ const YIELD_LOW = 3;           // s: saling menunggu, AGV bernomor besar mengala
 const YIELD_HIGH = 10;         // s: menunggu AGV yang diam/sibuk di depan sebelum mencari rute lain
 const YIELD_LAST = 25;         // s: saling menunggu, AGV bernomor kecil pun akhirnya mengalah (anti deadlock)
 const YIELD_BACK = 0.8;        // m mundur saat mengalah
+const WATCHDOG_S = 90;         // s: AGV dengan tugas yang tidak bergerak selama ini saat shift -> pemulihan otomatis
 // Coba rencana dengan margin lega dulu (lebih toleran galat pelacakan), lalu margin tipis bila gagal.
 const PLAN_TRIES = [{ margin: 0.12, maxExpand: 60000 }, { margin: 0.05, maxExpand: 250000 }];
 const ENTRY_GAP = 0.05;        // berhenti sejenak sebelum masuk untuk cek kelurusan (m)
@@ -56,6 +57,9 @@ export function createAuto(shared = { queue: [], seq: 0 }) {
         held: null,        // job tugas yang ditahan selama mengecas
         chargeReq: false,  // permintaan manual ke charger, dijalankan setelah tugas yang membawa palet selesai
         charges: 0,        // jumlah sesi cas selesai
+        waitWhy: null,     // alasan menunggu di langkah ini: 'traffic' (AGV lain) | 'charger' (antre charger) | null
+        yields: 0,         // jumlah kejadian mengalah / menepi (indikasi deadlock lalu lintas)
+        recoveries: 0,     // jumlah pemulihan (tombol / watchdog)
     };
 }
 
@@ -307,10 +311,12 @@ function followTick(S, F, dt) {
         F.freeT = 0;
         F.waitT = (F.waitT || 0) + dt;
         S.waitingFor = other.id;
-        // Saling menunggu (berhadapan): hanya nomor besar yang mengalah. Satu arah: yang menunggu mengalah.
+        S.auto.waitWhy = 'traffic';
+        // Saling menunggu (berhadapan): yang kalah prioritas mengalah. Prioritas tetap: AGV bermuatan menang
+        // atas AGV kosong, lalu nomor kecil menang. Satu arah: yang menunggu mengalah.
         const mutual = other.waitingFor === S.unit.id;
-        const limit = mutual ? (other.id < S.unit.id ? YIELD_LOW : YIELD_LAST) : YIELD_HIGH;
-        if (F.waitT > limit) { F.waitT = 0; F.yieldTo = other; return mutual ? 'evade' : 'yield'; }
+        const limit = mutual ? (outranks(S, other) ? YIELD_LAST : YIELD_LOW) : YIELD_HIGH;
+        if (F.waitT > limit) { F.waitT = 0; F.yieldTo = other; S.auto.yields++; return mutual ? 'evade' : 'yield'; }
         return 'run';
     }
     // hitung tunggu direset hanya setelah benar-benar bergerak bebas sebentar
@@ -319,6 +325,12 @@ function followTick(S, F, dt) {
 
     F.stuckT = S.blockedT > 0 ? F.stuckT + dt : 0;
     return F.stuckT > 0.8 ? 'stuck' : 'run';
+}
+
+// Prioritas lalu lintas: AGV aktif (di S) menang atas unit armada `other`? Bermuatan > kosong, lalu nomor kecil.
+function outranks(S, other) {
+    const me = S.carried.length > 0, ot = Boolean(other.carried && other.carried.length);
+    return me !== ot ? me : S.unit.id < other.id;
 }
 
 // Maju/mundur lurus sepanjang sumbu slot sampai pusat AGV di posisi `target` (koordinat along).
@@ -429,6 +441,7 @@ function startEvade(S, from) {
 
 function evadeTick(S, dt) {
     const A = S.auto, E = A.evade, ctrl = S.ctrl, a = S.agv;
+    A.waitWhy = 'traffic';
     const end = () => { ctrl.speed = 0; setPath(S, null); A.evade = null; };
     if (E.phase === 'plan') {
         ctrl.speed = 0;
@@ -466,13 +479,72 @@ function clearTick(S, dt) {
     const A = S.auto, C = A.clearOut, ctrl = S.ctrl, a = S.agv;
     C.t += dt;
     ctrl.steer = 0;
-    if (Math.hypot(a.x - C.x, a.z - C.z) > 1.2 || C.t > 8 || (C.t > 0.5 && S.blockedT > 0)) {
+    if (Math.hypot(a.x - C.x, a.z - C.z) > (C.dist || 1.2) || C.t > 8 || (C.t > 0.5 && S.blockedT > 0)) {
         ctrl.speed = 0;
-        if (Math.abs(a.v) < 0.005) { A.clearOut = null; if (!S.carried.length) S.forkTarget = TRAVEL_EMPTY; }
+        if (Math.abs(a.v) < 0.005) {
+            A.clearOut = null;
+            S.forkTarget = S.carried.length ? Math.max(a.forkY, TRAVEL_LOAD - S.carried[0].dy) : TRAVEL_EMPTY;
+        }
         return;
     }
-    ctrl.speed = -0.25;
+    ctrl.speed = (C.dir || -1) * 0.25;
 }
+
+// Pemulihan AGV macet (tombol "Pulihkan" atau watchdog shift), meniru protokol armada nyata: hentikan,
+// lepas dari kontak (mundur lurus bila bebas, kalau tidak maju), lalu rencanakan ulang. Tugas yang belum
+// membawa palet dikembalikan ke antrian (dikerjakan lagi oleh AGV mana pun); palet di garpu tetap dibawa
+// ke tujuannya. Mengembalikan true bila ada yang dipulihkan.
+export function recoverUnit(S, auto = false) {
+    const A = S.auto, a = S.agv;
+    A.evade = null;
+    A.coolUntil = 0;
+    if (A.charge) { A.charge.phase = 'plan'; A.charge.gen = null; A.charge.F = null; A.charge.wait = 0; A.charge.replans = 0; A.charge.sides = 0; }
+    const J = A.job;
+    if (J) {
+        if (S.carried.length) {
+            // palet di garpu: lanjut ke tujuan (atau tugas pemulihan bila tujuan berasal dari tugas lain)
+            Object.assign(J, { phase: 'plan-place', gen: null, F: null, replans: 0, blockedT: 0, dock: null, sub: '', planFails: 0, planWait: 0, tryIdx: 0 });
+            if (J.lx === undefined) { J.lx = S.carried[0].lx; J.lz = S.carried[0].lz; J.dy = S.carried[0].dy; }
+        } else if (['drop', 'retract-place', 'park'].includes(J.phase)) {
+            J.task.status = 'done';   // palet sudah diletakkan: tugas selesai, tinggal mundur
+            J.task.msg = '';
+        } else requeue(J.task, tr(auto ? 'ap.watchdog' : 'ap.recovered'));
+        if (!S.carried.length) A.job = null;
+    }
+    setPath(S, null);
+    // arah lepas: mundur bila 0.4 m di belakang bebas, kalau tidak maju; tidak bergerak bila keduanya terhalang
+    const shift = (s) => ({ x: a.x + s * Math.cos(a.yaw), z: a.z - s * Math.sin(a.yaw), yaw: a.yaw });
+    const dir = !findCollision(S, shift(-0.4), a.forkY) ? -1 : !findCollision(S, shift(0.4), a.forkY) ? 1 : 0;
+    A.clearOut = dir ? { x: a.x, z: a.z, t: 0, dir, dist: dir < 0 ? 1.2 : 0.6 } : null;
+    S.hitAgv = null;
+    S.waitingFor = null;
+    A.recoveries++;
+    A.running = true;
+    S.ctrl = { steer: a.steer, speed: 0 };
+    return true;
+}
+
+// Kembalikan tugas ke antrian (status menunggu, metrik & slot zona hasil resolve dihapus).
+function requeue(t, msg = '') {
+    const strip = (p) => (p.zone ? { zone: p.zone, level: null } : p);
+    t.from = strip(t.from);
+    t.to = strip(t.to);
+    t.status = 'wait';
+    t.msg = msg;
+    t.only = null;
+    for (const k of ['elapsed', 'dist', 'energy', 'agv', 'mode']) delete t[k];
+}
+
+// Ulangi tugas gagal / dibatalkan (bukan tugas simulasi shift: shift mengulang sendiri setelah jeda).
+export function retryTask(S, id) {
+    const t = S.auto.queue.find((x) => x.id === id);
+    if (!t || !['fail', 'cancel'].includes(t.status) || t.shift) return false;
+    requeue(t);
+    const fmt = (p) => (p.zone ? `${ZONE_PREFIX[p.zone]}*` : p.slot.id + (p.level ? `-${p.level}` : ''));
+    t.label = `${fmt(t.from)} → ${fmt(t.to)}`;
+    return true;
+}
+export const retryAllFailed = (S) => S.auto.queue.filter((t) => retryTask(S, t.id)).length;
 
 // Anggaran waktu perencanaan per panggilan (ms), dibagi rata ke seluruh armada agar frame tetap ringan.
 const planBudget = (S) => (S.fleet && S.fleet.length > 1 ? Math.max(1.5, 6 / S.fleet.length) : 6);
@@ -593,7 +665,7 @@ function tickCharge(S, dt) {
         case 'plan': {
             ctrl.speed = 0;
             if (Math.abs(a.v) > 0.005) return;
-            if (C.wait > 0) { C.wait -= dt; return; }
+            if (C.wait > 0) { C.wait -= dt; A.waitWhy = 'traffic'; return; }
             if (chargerAt(S) === C.c) { C.phase = 'charging'; return; }
             if (!C.gen) {
                 // Dua tahap: rute ke pose pra-docking sejajar dinding, lalu masuk lurus (fase 'dock').
@@ -669,18 +741,26 @@ function tickCharge(S, dt) {
 // Satu langkah autopilot; dipanggil tepat sebelum tiap langkah fisika.
 export function tickAuto(S, dt = DT) {
     const A = S.auto;
+    if (A) A.waitWhy = null;
     if (!A || !A.running) return;
     if (!S.ctrl) S.ctrl = { steer: S.agv.steer, speed: 0 };
     const ctrl = S.ctrl, a = S.agv, d = S.dim;
+    // Watchdog shift: AGV dengan tugas yang tidak bergerak (badan maupun garpu) terlalu lama -> pulihkan
+    if (S.shift && S.shift.running && (A.job || A.charge) && !(A.charge && A.charge.phase === 'charging')) {
+        const W = A.watch;
+        if (!W || Math.hypot(a.x - W.x, a.z - W.z) > 0.3 || Math.abs(a.forkY - W.fy) > 0.05) A.watch = { x: a.x, z: a.z, fy: a.forkY, t: S.time };
+        else if (S.time - W.t > WATCHDOG_S) { A.watch = null; S.notify(tr('ap.watchdogNote', { n: S.unit ? S.unit.id : 1 })); recoverUnit(S, true); return; }
+    } else A.watch = null;
 
     if (A.evade) { evadeTick(S, dt); return; }
+    if (A.clearOut) { clearTick(S, dt); return; }   // lepas dari kontak dulu (juga sebelum ke charger)
     if (A.charge) { tickCharge(S, dt); return; }
-    if (A.clearOut) { clearTick(S, dt); return; }
     const B = S.batt;
     if (B && B.soc <= 0) { pauseAuto(S); S.notify(tr('bt.empty')); return; }
     const low = B && B.soc < S.cfg.chargeAt;
     if (low && !S.chargers.length && !A.warnedLow) { A.warnedLow = true; S.notify(tr('bt.lowNoCharger')); }
     const canCharge = Boolean(nearestCharger(S));   // ada charger yang tidak dipakai AGV lain
+    if (low && !canCharge && S.chargers.length && !A.charge) A.waitWhy = 'charger';   // perlu cas, semua charger terpakai
     // Tugas yang belum membawa palet ditahan saat baterai lemah
     if (A.job && low && canCharge && !S.carried.length && HOLDABLE.has(A.job.phase)) { holdJob(S); beginCharge(S, false); return; }
     if (!A.job && A.held) { A.job = A.held; A.held = null; A.job.task.status = 'run'; }
@@ -722,6 +802,7 @@ export function tickAuto(S, dt = DT) {
     if ((J.phase.startsWith('insert') && J.sub !== 'back') || J.phase.startsWith('retract')) {
         J.blockedT = S.blockedT > 0 ? J.blockedT + dt : 0;
         // AGV lain yang menghalangi biasanya akan lewat: tunggu lebih lama sebelum gagal
+        if (S.hitAgv && J.blockedT > 0) A.waitWhy = 'traffic';
         if (J.blockedT > (S.hitAgv ? 30 : 1.0)) { fail(S, tr('ap.blocked', { why: S.blockedBy })); return; }
     }
 
@@ -730,7 +811,7 @@ export function tickAuto(S, dt = DT) {
         case 'plan-place': {
             ctrl.speed = 0;
             if (Math.abs(a.v) > 0.005) return;
-            if (J.planWait > 0) { J.planWait -= dt; return; }
+            if (J.planWait > 0) { J.planWait -= dt; A.waitWhy = 'traffic'; return; }
             const pick = J.phase === 'plan-pick';
             if (!J.gen) {
                 const T = pick ? J.srcT : J.dstT, fr = pick ? J.srcFr : J.dstFr;
@@ -748,7 +829,10 @@ export function tickAuto(S, dt = DT) {
             do { r = J.gen.next(); } while (!r.done && performance.now() - t0 < planBudget(S));
             if (!r.done) return;
             J.gen = null;
-            if (r.value.error && (J.tryIdx || 0) < PLAN_TRIES.length - 1 && !J.planFails) { J.tryIdx = (J.tryIdx || 0) + 1; return; }   // ulangan armada: percobaan ringan saja
+            // ulangan armada: biasanya percobaan ringan saja, tapi tiap ulangan ke-3 pakai semua percobaan
+            // (margin kecil) supaya rute sempit tetap ditemukan setelah AGV penghalang pergi
+            const fullTry = !J.planFails || J.planFails % 3 === 0;
+            if (r.value.error && (J.tryIdx || 0) < PLAN_TRIES.length - 1 && fullTry) { J.tryIdx = (J.tryIdx || 0) + 1; return; }
             J.tryIdx = 0;
             if (r.value.error && fleetRetry(S, J)) return;
             J.planFails = 0;

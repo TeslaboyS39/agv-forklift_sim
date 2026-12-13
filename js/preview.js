@@ -19,10 +19,11 @@ const OK = '#3fb950', BAD = '#f0524b';
 let chargers = defaultChargers();
 let zones = null;          // { kode sel Baris-Bay: 'in' | 'out' | 'stg' }; null = isi bawaan saat render pertama
 let tool = 'charger';      // alat aktif: 'charger' | 'in' | 'out' | 'stg' | 'storage'
-let rackRows = new Set();  // label baris rak (format hybrid)
+let rackRows = new Set();  // format hybrid: label baris (seluruh baris) atau kode sel (blok slot) yang menjadi rak
 let roads = [];            // jalan silang tambahan { c0, c1, r0, r1 } (island), lihat layout.js
 let noGo = [];             // area no-go { x0, z0, x1, z1 } (m)
-let dragRect = null;       // persegi yang sedang ditarik (alat jalan / no-go) { x0, z0, x1, z1, px, pz }
+let holes = new Set();     // kode sel yang dihapus dengan alat Storage (lantai kosong), lihat layout.js
+let dragRect = null;       // persegi yang sedang ditarik (alat jalan / no-go / storage) { x0, z0, x1, z1, px, pz, mode }
 const undoStack = [];      // riwayat keadaan preview untuk Undo (maks. 50)
 let painting = null;       // tipe yang sedang dicat saat drag (null = tidak sedang drag)
 let canvas, ctx, view = null, ghost = null, last = null, hoverSlot = null;   // last = { d, layout } hasil render terakhir
@@ -48,7 +49,7 @@ export const getRoads = () => roads.map((r) => ({ ...r }));
 
 // Keadaan preview lengkap (untuk undo dan ekspor/impor skenario).
 export function getPreviewState() {
-    return JSON.parse(JSON.stringify({ chargers, zones: zones || {}, rackRows: [...rackRows], roads, noGo }));
+    return JSON.parse(JSON.stringify({ chargers, zones: zones || {}, rackRows: [...rackRows], roads, noGo, holes: [...holes] }));
 }
 export function setPreviewState(st, record = true) {
     if (record) pushUndo();
@@ -57,6 +58,7 @@ export function setPreviewState(st, record = true) {
     rackRows = new Set(st.rackRows || []);
     roads = st.roads || [];
     noGo = st.noGo || [];
+    holes = new Set(st.holes || []);
     renderPreview();
 }
 function pushUndo() {
@@ -71,6 +73,41 @@ function undo() {
     $('btnUndoLayout').disabled = !undoStack.length;
 }
 export const getNoGo = () => noGo.map((r) => ({ ...r }));
+export const getHoles = () => [...holes];
+
+// Deret slot tak terputus di baris slot s (berhenti di jalan / no-go / lantai kosong): satu blok rak.
+function runOf(s) {
+    const L = last.layout, at = (i) => (i >= 0 && i < L.nx ? L.grid[s.row * L.nx + i] : null);
+    let a = s.bay, b = s.bay;
+    while (at(a - 1)) a--;
+    while (at(b + 1)) b++;
+    const out = [];
+    for (let i = a; i <= b; i++) out.push(at(i));
+    return out;
+}
+
+// Alat Storage: mode dari sel awal drag. Slot zona -> 'reset' (jadi storage), slot storage -> 'erase'
+// (hapus slot), sel tanpa slot -> 'add' (kembalikan slot yang dihapus).
+function storageMode(p) {
+    const s = slotUnder(p);
+    return s ? (s.zone ? 'reset' : 'erase') : 'add';
+}
+const STORAGE_COLOR = { reset: '#f2b01e', erase: '#f0524b', add: '#3fb950' };
+
+// Terapkan alat Storage ke semua sel di kotak (koordinat dunia).
+function applyStorage(r, mode) {
+    const g = gridRange(r);
+    if (!g) return false;
+    const L = last.layout, inG = (q) => q.row >= g.r0 && q.row <= g.r1 && q.bay >= g.c0 && q.bay <= g.c1;
+    let n = 0;
+    if (mode === 'add') { for (const h of L.holes || []) if (inG(h) && holes.delete(h.id)) n++; return n > 0; }
+    for (const s of L.slots) {
+        if (!inG(s)) continue;
+        if (mode === 'reset') { if (zones[s.cell]) { delete zones[s.cell]; n++; } }
+        else { holes.add(s.cell); delete zones[s.cell]; rackRows.delete(s.cell); n++; }
+    }
+    return n > 0;
+}
 const snap = (v) => Math.round(v * 2) / 2;   // grid 0.5 m untuk area no-go
 
 // Kolom bay & baris yang tersentuh persegi dunia (alat jalan): { c0, c1, r0, r1 } atau null.
@@ -112,17 +149,23 @@ export function initPreview() {
     canvas.addEventListener('mousedown', (e) => {
         if (tool === 'charger') return;
         const p0 = worldAt(e);
-        if (tool === 'aisle' || tool === 'nogo') {   // tarik persegi = jalan / area no-go baru; klik = hapus
+        if (tool === 'aisle' || tool === 'nogo' || tool === 'storage') {   // tarik persegi; klik = hapus / satu sel
             if (!p0) return;
             dragRect = { x0: snap(p0[0]), z0: snap(p0[1]), x1: snap(p0[0]), z1: snap(p0[1]), px: p0[0], pz: p0[1], raw: [p0[0], p0[1], p0[0], p0[1]] };
+            if (tool === 'storage') dragRect.mode = storageMode(p0);
             return;
         }
-        if (tool === 'rack') {   // klik slot = baris itu menjadi / batal rak
+        if (tool === 'rack') {   // klik slot = bloknya (deret slot tak terputus di baris itu) menjadi / batal rak
             const s = slotUnder(worldAt(e));
             if (!s) return;
-            const lab = last.layout.rows[s.row].label;
+            const lab = last.layout.rows[s.row].label, run = runOf(s);
             pushUndo();
-            if (rackRows.has(lab)) rackRows.delete(lab); else rackRows.add(lab);
+            const on = rackRows.has(lab) || run.some((q) => rackRows.has(q.cell));
+            if (rackRows.has(lab)) {   // seluruh baris -> blok lain di baris itu tetap rak
+                rackRows.delete(lab);
+                for (const q of last.layout.slots) if (q.row === s.row && !run.includes(q)) rackRows.add(q.cell);
+            }
+            for (const q of run) { if (on) rackRows.delete(q.cell); else rackRows.add(q.cell); }
             renderPreview();
             return;
         }
@@ -138,7 +181,14 @@ export function initPreview() {
         const r = dragRect;
         dragRect = null;
         const click = Math.hypot(r.raw[2] - r.raw[0], r.raw[3] - r.raw[1]) < 0.4;
-        if (tool === 'aisle') {
+        if (tool === 'storage') {
+            const before = JSON.stringify(getPreviewState());
+            if (applyStorage({ x0: r.raw[0], z0: r.raw[1], x1: r.raw[2], z1: r.raw[3] }, r.mode)) {
+                undoStack.push(before);
+                if (undoStack.length > 50) undoStack.shift();
+                $('btnUndoLayout').disabled = false;
+            }
+        } else if (tool === 'aisle') {
             if (click) {   // klik jalan yang ada = hapus
                 const a = last && last.layout.aisles.find((q) => q.road && inRect(r.px, r.pz, q));
                 if (a) { pushUndo(); roads = roads.filter((q) => !(q.c0 === a.road.c0 && q.r0 === a.road.r0 && q.c1 === a.road.c1 && q.r1 === a.road.r1)); }
@@ -157,8 +207,8 @@ export function initPreview() {
     });
     canvas.addEventListener('mousemove', (e) => {
         const p = worldAt(e);
-        if (tool === 'aisle' || tool === 'nogo') {
-            ghost = null; hoverSlot = null;
+        if (tool === 'aisle' || tool === 'nogo' || tool === 'storage') {
+            ghost = null; hoverSlot = tool === 'storage' && !dragRect ? slotUnder(p) : null;
             if (dragRect && p) { dragRect.x1 = snap(p[0]); dragRect.z1 = snap(p[1]); dragRect.raw[2] = p[0]; dragRect.raw[3] = p[1]; }
             canvas.style.cursor = p ? 'crosshair' : 'default';
             renderPreview();
@@ -178,7 +228,7 @@ export function initPreview() {
     });
     canvas.addEventListener('mouseleave', () => { ghost = null; hoverSlot = null; renderPreview(); });
     $('btnRandomLayout').addEventListener('click', () => { pushUndo(); randomLayout(); });
-    $('btnClearLayout').addEventListener('click', () => { if (!roads.length && !noGo.length) return; pushUndo(); roads = []; noGo = []; renderPreview(); });
+    $('btnClearLayout').addEventListener('click', () => { if (!roads.length && !noGo.length && !holes.size) return; pushUndo(); roads = []; noGo = []; holes = new Set(); renderPreview(); });
     $('btnUndoLayout').addEventListener('click', undo);
     $('btnUndoLayout').disabled = true;
     // Ctrl+Z saat form setup terbuka (bukan saat mengetik di input)
@@ -248,6 +298,7 @@ export function renderPreview() {
     cfg.rackRows = [...rackRows];
     cfg.roads = roads;
     cfg.noGo = noGo;
+    cfg.holes = [...holes];
     let { errors = [], warnings = [], layout } = validate(cfg);
     if (!zones && layout && layout.slots.length) {
         zones = defaultZones(layout);
@@ -289,7 +340,7 @@ export function renderPreview() {
         b.classList.toggle('on', b.dataset.tool === tool);
         if (b.dataset.tool === 'rack') b.style.display = cfg.storageFormat === 'hybrid' ? '' : 'none';
     }
-    rackRows = new Set([...rackRows].filter((lab) => layout.rows.some((r) => r.label === lab)));
+    rackRows = new Set([...rackRows].filter((k) => layout.rows.some((r) => r.label === k) || layout.slots.some((s) => s.cell === k)));
     const scale = Math.min((W - 2 * PAD) / d.AL, (h - 2 * PAD) / d.AW);
     view = { scale, ox: (W - d.AL * scale) / 2, oy: (h - d.AW * scale) / 2 };
     const toPx = (x, z) => [view.ox + (x + d.AL / 2) * scale, view.oy + (z + d.AW / 2) * scale];
@@ -310,17 +361,25 @@ export function renderPreview() {
         ctx.fillRect(...r);
         ctx.strokeRect(...r);
     }
+    // Sel yang dihapus (lantai kosong): garis putus-putus samar, bisa dikembalikan dengan alat Storage
+    if (tool === 'storage' && layout.holes.length) {
+        ctx.setLineDash([2, 2]);
+        ctx.strokeStyle = 'rgba(217, 221, 226, 0.22)';
+        for (const q of layout.holes) ctx.strokeRect(...rect(q.x - d.pw / 2, q.z - d.pd / 2, q.x + d.pw / 2, q.z + d.pd / 2));
+        ctx.setLineDash([]);
+    }
     drawRackFrames(ctx, layout, d, rect);
     drawNoGo(ctx, layout, rect);
     if (dragRect) {
         ctx.setLineDash([4, 3]);
         ctx.lineWidth = 1.5;
-        if (tool === 'aisle') {   // pratinjau jalan: kolom/baris yang akan dihapus (dilebarkan ke lebar jalan)
+        if (tool === 'aisle' || tool === 'storage') {   // pratinjau sel yang terkena (jalan: dilebarkan ke lebar jalan)
             const g = gridRange({ x0: dragRect.raw[0], z0: dragRect.raw[1], x1: dragRect.raw[2], z1: dragRect.raw[3] });
             if (g) {
-                if (g.c1 - g.c0 + 1 < layout.cutW) g.c1 = Math.min(layout.nx - 1, g.c0 + layout.cutW - 1);
-                ctx.strokeStyle = '#58a6ff';
-                ctx.fillStyle = 'rgba(88, 166, 255, 0.18)';
+                if (tool === 'aisle' && g.c1 - g.c0 + 1 < layout.cutW) g.c1 = Math.min(layout.nx - 1, g.c0 + layout.cutW - 1);
+                const col = tool === 'aisle' ? '#58a6ff' : STORAGE_COLOR[dragRect.mode];
+                ctx.strokeStyle = col;
+                ctx.fillStyle = col + '2e';
                 const rr = rect(layout.sx + g.c0 * layout.pitch - d.pw / 2, layout.rows[g.r0].z - d.pd / 2, layout.sx + g.c1 * layout.pitch + d.pw / 2, layout.rows[g.r1].z + d.pd / 2);
                 ctx.fillRect(...rr);
                 ctx.strokeRect(...rr);
@@ -332,11 +391,12 @@ export function renderPreview() {
         ctx.setLineDash([]);
         ctx.lineWidth = 1;
     }
-    if (hoverSlot && tool === 'rack') {
-        const r = layout.rows[hoverSlot.row];
+    if (hoverSlot && tool === 'rack') {   // blok yang akan ikut berubah (tidak menembus jalan / lantai kosong)
+        const run = runOf(layout.grid[hoverSlot.row * layout.nx + hoverSlot.bay] || hoverSlot);
+        const a = run[0], b = run[run.length - 1];
         ctx.strokeStyle = '#58a6ff';
         ctx.lineWidth = 2;
-        ctx.strokeRect(...rect(layout.x0, r.z - d.pd / 2 - 0.1, layout.x1, r.z + d.pd / 2 + 0.1));
+        ctx.strokeRect(...rect(a.x - d.pw / 2 - 0.1, a.z - d.pd / 2 - 0.1, b.x + d.pw / 2 + 0.1, b.z + d.pd / 2 + 0.1));
         ctx.lineWidth = 1;
     } else if (hoverSlot && tool !== 'charger') {
         const s = layout.slots.find((q) => q.cell === hoverSlot.cell);
@@ -432,9 +492,9 @@ function randomLayout() {
             const xa = L1.sx + i0 * L1.pitch - cfg.paletteWidth / 2 - cfg.boxGap / 2, xb = L1.sx + i1 * L1.pitch + cfg.paletteWidth / 2 + cfg.boxGap / 2;
             ng.push({ x0: xa, z0: za, x1: xb, z1: zb });
         }
-        roads = rd; noGo = ng; zones = null; chargers = defaultChargers();
+        roads = rd; noGo = ng; zones = null; chargers = defaultChargers(); holes = new Set();
         if (cfg.storageFormat === 'hybrid') rackRows = new Set(L1.rows.filter(() => Math.random() < 0.5).map((r) => r.label));
-        const full = { ...cfg, chargers, zones: {}, rackRows: [...rackRows], roads, noGo };
+        const full = { ...cfg, chargers, zones: {}, rackRows: [...rackRows], roads, noGo, holes: [] };
         const v = validate(full);
         if (!v.errors.length && v.layout.slots.length >= 24) break;
     }

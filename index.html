@@ -3,7 +3,8 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>AGV Forklift Simulator - Warehouse</title>
+<title>Forkcast - AGV fleet &amp; warehouse simulator</title>
+<link rel="icon" type="image/svg+xml" href="docs/logo.svg">
 <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
@@ -11,7 +12,7 @@
 <div id="app">
     <!-- ===== Bar aplikasi ===== -->
     <header id="topbar">
-        <div class="brand"><div class="logo"></div><span>AGV Forklift Simulator</span></div>
+        <div class="brand"><div class="logo"></div><span>Forkcast</span><span class="proj-label" id="projLabel"></span></div>
         <div class="sep"></div>
         <span class="chip" id="simState"><span class="dot"></span><span id="simStateText">IDLE</span></span>
         <span id="simClock">T+00:00:00</span>
@@ -31,9 +32,11 @@
             <button class="rail-btn" data-pane="tasks" data-i18n-title="task.title"><svg viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11"/><path d="M4 6l1 1 2-2M4 12l1 1 2-2M4 18l1 1 2-2"/></svg></button>
             <button class="rail-btn" data-pane="energy" data-i18n-title="en.title"><svg viewBox="0 0 24 24"><rect x="3" y="7" width="16" height="10" rx="2"/><path d="M21 10v4"/><path d="M11 9l-2 3h4l-2 3"/></svg></button>
             <button class="rail-btn" data-pane="shift" data-i18n-title="sh.title"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></button>
+            <button class="rail-btn" id="btnReportView" data-i18n-title="rp.view"><svg viewBox="0 0 24 24"><path d="M4 20V4M4 20h16"/><path d="M8 16v-4M12 16V8M16 16v-6"/></svg></button>
             <button class="rail-btn" id="btnMap" data-i18n-title="hud.map"><svg viewBox="0 0 24 24"><path d="M3 6l6-2 6 2 6-2v14l-6 2-6-2-6 2z"/><path d="M9 4v14M15 6v14"/></svg></button>
             <button class="rail-btn" data-pane="help" data-i18n-title="help.title"><svg viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/></svg></button>
             <div class="spacer"></div>
+            <button class="rail-btn" id="btnHome" data-i18n-title="wl.home"><svg viewBox="0 0 24 24"><path d="M4 11l8-7 8 7"/><path d="M6 9.5V20h12V9.5"/><path d="M10 20v-5h4v5"/></svg></button>
             <button class="rail-btn" id="btnSetup" data-i18n-title="top.params"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button>
         </nav>
 
@@ -56,9 +59,11 @@
                         <button class="btn primary" id="btnAuto">Start auto</button>
                         <button class="btn" id="btnCancelTask" data-i18n="task.cancel">Cancel</button>
                         <button class="btn" id="btnClearTasks" data-i18n="task.clear" data-i18n-title="task.clearTip">Clear</button>
+                        <button class="btn" id="btnRecover" data-i18n="task.recover" data-i18n-title="task.recoverTip">Recover AGV</button>
                     </div>
                     <div id="autoPhase"></div>
-                    <div class="sub-head" data-i18n="task.queue">Queue</div>
+                    <div class="sub-head queue-head"><span data-i18n="task.queue">Queue</span><button type="button" class="la-btn" id="btnRetryFailed" data-i18n-title="task.retryAllTip"><svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg><span data-i18n="task.retryAll">Retry failed</span></button></div>
+                    <div class="seg task-filter" id="taskFilter"><button type="button" data-f="all" class="on"></button><button type="button" data-f="active"></button><button type="button" data-f="done"></button><button type="button" data-f="fail"></button></div>
                     <ol id="taskList"></ol>
                     <div id="taskStats" data-i18n-title="task.statsTip"></div>
                 </div>
@@ -110,7 +115,7 @@
                     <div class="field"><label for="sh_packMin" data-i18n="sh.packMin"></label><div class="unit"><input type="number" step="any" id="sh_packMin"><span>min</span></div></div>
                     <div class="field"><label for="sh_workers" data-i18n="sh.workers"></label><div class="unit"><input type="number" step="1" id="sh_workers"><span>ppl</span></div></div>
                     <div class="field"><label for="sh_jitter" data-i18n="sh.jitter"></label><div class="unit"><input type="number" step="1" id="sh_jitter"><span>±%</span></div></div>
-                    <div class="task-foot shift-btns"><button class="btn primary" id="btnShift">Start shift</button><button class="btn" id="btnShiftPause">Pause</button><button class="btn" id="btnShiftReset" data-i18n="sh.reset" data-i18n-title="sh.resetTip">Reset</button><button class="btn" id="btnReport" data-i18n="sh.report">Report</button></div>
+                    <div class="task-foot shift-btns"><button class="btn primary" id="btnShift">Start shift</button><button class="btn" id="btnShiftPause">Pause</button><button class="btn" id="btnShiftReset" data-i18n="sh.reset" data-i18n-title="sh.resetTip">Reset</button></div>
                     <div id="shMsg"></div>
                     <div id="shLive"></div>
                 </div>
@@ -127,6 +132,7 @@
                         <span><kbd>R</kbd> <kbd>F</kbd></span><span data-i18n="help.fork"></span>
                         <span><kbd>1</kbd>-<kbd>9</kbd></span><span data-i18n="help.level"></span>
                         <span><kbd>C</kbd></span><span data-i18n="help.cam"></span>
+                        <span><kbd>[</kbd> <kbd>]</kbd></span><span data-i18n="help.fleet"></span>
                     </div>
                     <p data-i18n="help.pick"></p>
                     <p data-i18n="help.place"></p>
@@ -150,7 +156,7 @@
 
         <!-- ===== Inspector AGV ===== -->
         <aside id="inspector">
-            <header class="insp-head"><span class="agv-name">AGV-01</span><span id="hDriveTag" class="tag ok">Normal</span></header>
+            <header class="insp-head"><span class="agv-name" id="hAgvName">AGV-01</span><span id="hDriveTag" class="tag ok">Normal</span></header>
             <details open>
                 <summary data-i18n="hud.drive">Drive</summary>
                 <div class="kpis">
@@ -208,6 +214,24 @@
             <button class="icon-btn" id="btnReportClose" data-i18n-title="rp.close">&times;</button>
         </header>
         <div class="report-body">
+            <div class="rp-empty" id="rpEmpty"><svg viewBox="0 0 24 24"><path d="M4 20V4M4 20h16"/><path d="M8 16v-4M12 16V8M16 16v-6"/></svg><b data-i18n="rp.emptyTitle">No shift report yet</b><span data-i18n="rp.empty"></span><button type="button" class="btn primary" id="btnGoShift" data-i18n="rp.goShift">Open shift simulation</button></div>
+            <section class="cost" id="rpCostBox">
+                <div class="cost-head"><h3 data-i18n="cost.title">Cost &amp; ROI estimate</h3><span class="hint" data-i18n="cost.sub"></span><div class="spacer"></div><button type="button" class="la-btn" id="btnCostEdit"><svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/></svg><span data-i18n="cost.edit">Assumptions</span></button></div>
+                <div class="cost-form" id="costForm">
+                    <label><span data-i18n="cost.currency"></span><input type="text" id="cost_currency" maxlength="4"></label>
+                    <label><span data-i18n="cost.kwh"></span><input type="number" id="cost_kwh" step="any" min="0"></label>
+                    <label><span data-i18n="cost.agvShift"></span><input type="number" id="cost_agvShift" step="any" min="0"></label>
+                    <label><span data-i18n="cost.supervisor"></span><input type="number" id="cost_supervisor" step="0.05" min="0"></label>
+                    <label><span data-i18n="cost.wage"></span><input type="number" id="cost_wage" step="any" min="0"></label>
+                    <label><span data-i18n="cost.manualRate"></span><input type="number" id="cost_manualRate" step="1" min="0"></label>
+                    <label><span data-i18n="cost.forkliftShift"></span><input type="number" id="cost_forkliftShift" step="any" min="0"></label>
+                    <label><span data-i18n="cost.shiftsMonth"></span><input type="number" id="cost_shiftsMonth" step="1" min="0"></label>
+                    <label><span data-i18n="cost.setup"></span><input type="number" id="cost_setup" step="any" min="0"></label>
+                </div>
+                <div class="tiles cost-tiles" id="rpCost"></div>
+                <table class="rp-table" id="rpCostTable"></table>
+            </section>
+            <div class="rp-filter" id="rpFilter"><span data-i18n="rp.filter">AGV</span><div class="seg" id="rpUnitSeg"></div><span class="hint" data-i18n="rp.filterNote"></span></div>
             <div class="tiles" id="rpTiles"></div>
             <div class="charts">
                 <section class="chart wide"><h3 data-i18n="rp.chThroughput">Tasks per hour by flow</h3><div class="legend" id="lgThroughput"></div><div class="cv"><canvas id="chThroughput"></canvas></div></section>
@@ -228,6 +252,36 @@
     </div>
 </div>
 
+<!-- ===== Halaman awal ===== -->
+<div id="welcome">
+    <div class="wl-box">
+        <aside class="wl-side">
+            <div class="wl-brand"><div class="logo"></div><div><h1>Forkcast</h1><p data-i18n="wl.tagline">AGV fleet &amp; warehouse simulator</p></div></div>
+            <div class="wl-actions">
+                <button type="button" class="wl-act primary" id="wlNew"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg><span><b data-i18n="wl.new">New project</b><small data-i18n="wl.newSub"></small></span></button>
+                <button type="button" class="wl-act" id="wlOpen"><svg viewBox="0 0 24 24"><path d="M3 7h6l2 2h10v10H3z"/></svg><span><b data-i18n="wl.open">Open file</b><small data-i18n="wl.openSub"></small></span></button>
+                <button type="button" class="wl-act" id="wlResume" style="display:none"><svg viewBox="0 0 24 24"><path d="M7 5l12 7-12 7z"/></svg><span><b data-i18n="wl.resume">Back to simulation</b><small data-i18n="wl.resumeSub"></small></span></button>
+                <input type="file" id="wlFile" accept=".json,application/json" hidden>
+                <div id="wlMsg"></div>
+            </div>
+            <div class="wl-cap" data-i18n="wl.templates">Templates</div>
+            <div id="wlTemplates"></div>
+            <div class="spacer"></div>
+            <div class="wl-foot"><button type="button" class="la-btn" id="wlAboutBtn"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.01"/></svg><span data-i18n="wl.about">About</span></button><div class="lang-switch" data-i18n-title="top.lang"><button type="button" data-lang="en">EN</button><button type="button" data-lang="id">ID</button></div></div>
+        </aside>
+        <main class="wl-main">
+            <section class="wl-about" id="wlAbout" hidden>
+                <h3>Forkcast</h3>
+                <p data-i18n="wl.aboutText"></p>
+                <p data-i18n="wl.aboutData"></p>
+                <p class="dim" data-i18n="wl.aboutCredits"></p>
+            </section>
+            <div class="wl-head"><h2 data-i18n="wl.recent">Recent projects</h2><span class="hint" data-i18n="wl.recentNote"></span></div>
+            <div class="wl-grid" id="wlRecent"></div>
+        </main>
+    </div>
+</div>
+
 <!-- ===== Form Parameter ===== -->
 <!-- Teks bertanda data-i18n diisi oleh js/i18n.js; teks bawaan di sini hanya cadangan (Inggris). -->
 <div id="setup">
@@ -236,6 +290,7 @@
             <div class="logo"></div>
             <div>
                 <h2 data-i18n="setup.title">Simulation Setup</h2>
+                <input id="projName" class="proj-name" maxlength="60" spellcheck="false" data-i18n-ph="wl.untitled" data-i18n-title="wl.nameTip">
                 <p data-i18n="setup.desc">The pallet slot layout, aisles and warehouse bounds are generated from the parameters below.</p>
             </div>
             <div class="lang-switch" data-i18n-title="top.lang"><button type="button" data-lang="en">EN</button><button type="button" data-lang="id">ID</button></div>
@@ -343,6 +398,7 @@
         </div>
         <div id="formMsg"></div>
         <div class="modal-foot">
+            <button type="button" class="btn sm" id="btnSetupHome" data-i18n-title="wl.home"><svg viewBox="0 0 24 24" class="ic"><path d="M4 11l8-7 8 7"/><path d="M6 9.5V20h12V9.5"/></svg><span data-i18n="wl.homeShort">Home</span></button>
             <button type="button" class="btn sm" id="btnExport" data-i18n="sc.export" data-i18n-title="sc.exportTip">Export setup</button>
             <button type="button" class="btn sm" id="btnImport" data-i18n="sc.import" data-i18n-title="sc.importTip">Import setup</button>
             <input type="file" id="importFile" accept=".json,application/json" hidden>
@@ -357,7 +413,7 @@
     // ES modules diblokir browser bila halaman dibuka dari file:// (klik dua kali).
     if (location.protocol === 'file:') {
         const id = localStorage.getItem('agvSim.lang') === 'id';
-        document.getElementById('formMsg').innerHTML = '<div class="err">&#10007; ' + (id
+        document.getElementById('formMsg').innerHTML = document.getElementById('wlMsg').innerHTML = '<div class="err">&#10007; ' + (id
             ? 'Aplikasi ini harus dijalankan lewat server lokal (mis. Live Server di VS Code), bukan dibuka langsung dari file. Lihat README.'
             : 'This app must be served by a local server (e.g. Live Server in VS Code), not opened directly from the file. See README.') + '</div>';
     }

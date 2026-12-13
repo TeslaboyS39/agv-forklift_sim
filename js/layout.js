@@ -6,7 +6,9 @@
 // Fleksibel: cfg.roads = jalan silang tambahan { c0, c1, r0, r1 } (kolom bay c0..c1, baris r0..r1) yang
 // memotong baris menjadi "island"; minimal cutColumns kolom agar selebar jalan. Slot di bawahnya dihapus,
 // nomor bay lain tetap (kode sel stabil). cfg.noGo = persegi area kerja
-// manusia { x0, z0, x1, z1 } yang tidak boleh dilewati AGV; slot yang tertimpa dihapus.
+// manusia { x0, z0, x1, z1 } yang tidak boleh dilewati AGV; slot yang tertimpa dihapus. cfg.holes = kode sel
+// (Baris-Bay asli, mis. "C-05") yang dihapus dengan alat Storage: lantai kosong yang bisa dilalui, sehingga blok
+// storage bisa berbentuk C / U. layout.holes = posisi sel itu (untuk preview).
 // layout.grid[row * nx + bay] = slot atau null (untuk slotAt).
 import { rowLabel } from './address.js';
 import { applyZones } from './zones.js';
@@ -57,20 +59,23 @@ export function computeLayout(c) {
     const noGo = normalizeNoGo(c.noGo, AL, AW);
     const blocked = (x, z) => noGo.some((r) => x + w / 2 > r.x0 && x - w / 2 < r.x1 && z + d / 2 > r.z0 && z - d / 2 < r.z1);
     const grid = new Array(rows.length * nx).fill(null);
+    const holeSet = new Set(c.holes || []), holes = [];
     rows.forEach((r, ri) => {
         r.label = rowLabel(ri);
         for (let i = 0; i < nx; i++) {
             const x = sx + i * pitch;
             if (removed.has(`${ri}:${i}`) || blocked(x, r.z)) continue;
+            const id = `${r.label}-${String(i + 1).padStart(digits, '0')}`;
+            if (holeSet.has(id)) { holes.push({ x, z: r.z, id, row: ri, bay: i }); continue; }
             const s = {
                 x, z: r.z, row: ri, bay: i, face: r.face,
-                index: slots.length, id: `${r.label}-${String(i + 1).padStart(digits, '0')}`,
+                index: slots.length, id,
             };
             slots.push(s);
             grid[ri * nx + i] = s;
         }
     });
-    return applyRacks(applyZones({ aisles, slots, rows, nx, sx, pitch, x0, x1, grid, roads, cutW, noGo }, c.zones), c);
+    return applyRacks(applyZones({ aisles, slots, rows, nx, sx, pitch, x0, x1, grid, roads, cutW, noGo, holes }, c.zones), c);
 }
 
 // Jumlah kolom slot yang dihapus untuk satu jalan silang tambahan.

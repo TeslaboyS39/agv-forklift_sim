@@ -1,10 +1,11 @@
 // UI simulasi shift: panel konfigurasi + KPI langsung, modal laporan (chart) dan ekspor CSV.
 import { $, fmtDuration } from './utils.js';
-import { tr } from './i18n.js';
+import { tr, getLang } from './i18n.js';
 import {
     defaultShiftCfg, shiftProblem, startShift, stopShift, shiftKpis, clockOf, shiftDuration, takeSnapshot,
-    FLOWS, FLOW_COLOR, STATES, STATE_COLOR, ABC, capacity,
+    FLOWS, FLOW_COLOR, STATES, STATE_COLOR, ABC, capacity, CHARGE_EFF,
 } from './shift.js';
+import { COST_FIELDS, defaultCostCfg, costEstimate } from './cost.js';
 import { stackedBars, lines, heatmap, RAMP_LEGEND } from './charts.js';
 import { ZONE_COLOR } from './zones.js';
 import { drawRackFrames } from './minimap.js';
@@ -16,6 +17,23 @@ let getSim = () => null;
 let ui = null;        // callback dari main.js (pause, reset, ...)
 let prevRun = null;   // ringkasan run sebelum Reset terakhir, untuk tabel perbandingan di laporan
 let lastRender = 0;   // waktu nyata render laporan terakhir (laporan terbuka saat shift berjalan: 1x per 2 s)
+let unitFilter = null; // filter laporan: null = semua AGV, atau id AGV
+const COST_KEY = 'agvSim.cost';
+
+// Asumsi biaya (tersimpan; nilai awal mengikuti bahasa saat pertama dipakai)
+export function getCostCfg() {
+    return { ...defaultCostCfg(getLang()), ...JSON.parse(localStorage.getItem(COST_KEY) || '{}') };
+}
+export function applyCostCfg(c) {
+    const v = { ...defaultCostCfg(getLang()), ...(c || {}) };
+    localStorage.setItem(COST_KEY, JSON.stringify(v));
+    for (const f of COST_FIELDS) $(`cost_${f}`).value = v[f];
+}
+function readCostCfg() {
+    const c = {};
+    for (const f of COST_FIELDS) { const v = $(`cost_${f}`).value; c[f] = f === 'currency' ? v : Math.max(0, parseFloat(v) || 0); }
+    return c;
+}
 
 const hhmm = (sec) => { const s = Math.floor(sec) % 86400; return `${String(Math.floor(s / 3600)).padStart(2, '0')}:${String(Math.floor(s / 60) % 60).padStart(2, '0')}`; };
 const fmtMin = (s) => (s === null || s === undefined ? '-' : fmtDuration(s));
@@ -60,18 +78,26 @@ export function initShiftUi(opts) {
         if (S.shift) prevRun = { cfg: { ...S.shift.cfg }, kpis: shiftKpis(S), cap: S.shift.running ? null : S.shift.stats.capEnd, seed: S.shift.seed };
         if (S.shift && S.shift.running) stopShift(S);
         S.shift = null;
-        $('report').style.display = 'none';
         opts.onReset(S.shiftSnap);
         S.resetPending = true;
         $('shMsg').textContent = '';
         updateShiftUi(S);
+        if (reportOpen()) renderReport();   // laporan terbuka: kembali ke keadaan kosong
     });
-    $('btnReport').addEventListener('click', () => openReport());
-    $('btnReportClose').addEventListener('click', () => { $('report').style.display = 'none'; });
-    $('report').addEventListener('click', (e) => { if (e.target.id === 'report') $('report').style.display = 'none'; });
+    $('btnReportClose').addEventListener('click', () => showReport(false));
+    $('btnGoShift').addEventListener('click', () => { showReport(false); if (opts.openShift) opts.openShift(); });
     $('btnCsvSamples').addEventListener('click', () => exportCsv('samples'));
     $('btnCsvTasks').addEventListener('click', () => exportCsv('tasks'));
-    addEventListener('resize', () => { if ($('report').style.display === 'flex') renderReport(); });
+    applyCostCfg(getCostCfg());
+    $('btnCostEdit').addEventListener('click', () => $('costForm').classList.toggle('on'));
+    $('costForm').addEventListener('input', () => { localStorage.setItem(COST_KEY, JSON.stringify(readCostCfg())); renderCost(); });
+    $('rpUnitSeg').addEventListener('click', (e) => {
+        const b = e.target.closest('button[data-u]');
+        if (!b) return;
+        unitFilter = b.dataset.u ? +b.dataset.u : null;
+        renderReport();
+    });
+    addEventListener('resize', () => { if (reportOpen()) renderReport(); });
 }
 
 export function updateShiftUi(S) {
@@ -80,7 +106,6 @@ export function updateShiftUi(S) {
     for (const f of FIELDS) $(`sh_${f}`).disabled = running;
     $('btnShift').textContent = tr(running ? 'sh.stop' : 'sh.start');
     $('btnShift').classList.toggle('primary', !running);
-    $('btnReport').disabled = !sh;
     $('btnShiftPause').disabled = !running;
     $('btnShiftPause').textContent = tr(ui && ui.isPaused() ? 'sh.resume' : 'sh.pause');
     $('btnShiftReset').disabled = !(S && S.shiftSnap);
@@ -105,15 +130,17 @@ export function updateShiftUi(S) {
         + row(tr('sh.kStg'), `${k.stgWork} · ${tr('sh.kPeople')} ${(k.workUtil * 100).toFixed(0)}%`)
         + row(tr('sh.kD2S'), fmtMin(k.dockToStock.avg))
         + (k.failed ? row(tr('sh.kFailed'), k.failed) : '');
-    if ($('report').style.display === 'flex' && running && performance.now() - lastRender > 2000) renderReport();
+    if (reportOpen() && running && performance.now() - lastRender > 2000) renderReport();
 }
 
-export function openReport() {
-    const S = getSim();
-    if (!S || !S.shift) return;
-    $('report').style.display = 'flex';
-    renderReport();
+// View laporan (ikon rail). Tanpa shift: tampil keadaan kosong dengan ajakan membuka panel shift.
+export const reportOpen = () => $('report').style.display === 'flex';
+export function showReport(show) {
+    $('report').style.display = show ? 'flex' : 'none';
+    if (show) renderReport();
+    if (ui && ui.onReportToggle) ui.onReportToggle(show);
 }
+export const openReport = () => showReport(true);
 
 function legend(el, items) {
     $(el).innerHTML = items.map(([label, color]) => `<span><i style="background:${color}"></i>${label}</span>`).join('');
@@ -121,57 +148,76 @@ function legend(el, items) {
 
 export function renderReport() {
     const S = getSim();
+    $('report').classList.toggle('empty', !(S && S.shift));
+    $('rpTitle').textContent = tr('rp.view');
     if (!S || !S.shift) return;
     lastRender = performance.now();
-    const sh = S.shift, st = sh.stats, k = shiftKpis(S);
-    const nUnits = Math.max(1, Object.keys(st.unitT || {}).length);
+    const sh = S.shift, st = sh.stats;
+    const ids = Object.keys(st.unitT || {}).map(Number).sort((a, b) => a - b);
+    const fleet = ids.length > 1;
+    if (!ids.includes(unitFilter)) unitFilter = null;
+    const U = unitFilter;
+    const k = shiftKpis(S, U), kAll = shiftKpis(S);   // k = AGV terfilter; kAll = seluruh armada / gudang
+    const tasks = U ? st.tasks.filter((t) => t.agv === U) : st.tasks;
+    const nUnits = U ? 1 : Math.max(1, ids.length);
     const clock = (t) => hhmm(clockOf(sh, sh.t0 + t));
     $('rpTitle').textContent = tr('rp.title', { from: hhmm(sh.startSec), to: hhmm(sh.startSec + sh.dur), state: tr(sh.running ? 'sh.running' : sh.finished ? 'sh.finished' : 'sh.stopped') });
+    // Filter AGV (armada): Semua | AGV 1 | AGV 2 ...
+    $('rpFilter').style.display = fleet ? '' : 'none';
+    $('rpUnitSeg').innerHTML = [null, ...ids].map((id) => `<button type="button" data-u="${id ?? ''}" class="${id === U ? 'on' : ''}">${id ? `AGV ${id}` : tr('rp.all')}</button>`).join('');
+    renderCost();
 
-    // KPI utama
+    // KPI utama (metrik AGV mengikuti filter, metrik gudang tidak)
     const tile = (label, val, sub = '') => `<div class="tile"><small>${label}</small><b>${val}</b>${sub ? `<span>${sub}</span>` : ''}</div>`;
+    const mins = (s) => `${(s / 60).toFixed(1)} min`;
     $('rpTiles').innerHTML = tile(tr('rp.tasks'), k.done, `${k.perHour.toFixed(1)} ${tr('rp.perHour')}`)
-        + tile(tr('rp.util'), `${(k.util * 100).toFixed(0)}%`, `${tr('sh.kCharge')} ${(k.charge * 100).toFixed(0)}% · ${tr('rp.idle')} ${(k.idle * 100).toFixed(0)}%`)
-        + tile(tr('rp.inOut'), `${k.arrived} / ${k.shipped}`, tr('rp.inOutSub'))
-        + tile(tr('rp.orders'), `${k.ordersDone} / ${k.ordersIn}`, tr('rp.ordersSub', { n: k.backlogPicks }))
-        + tile(tr('rp.d2s'), fmtMin(k.dockToStock.avg), `p90 ${fmtMin(k.dockToStock.p90)}`)
-        + tile(tr('rp.orderReady'), fmtMin(k.orderReady.avg), `p90 ${fmtMin(k.orderReady.p90)}`)
-        + tile(tr('rp.dist'), `${(k.dist / 1000).toFixed(2)} km`, k.energyPerTask !== null ? `${k.energyPerTask.toFixed(3)} kWh/${tr('rp.task')}` : '')
-        + tile(tr('rp.failed'), k.failed, tr('rp.backlogIn', { n: k.backlogIn }))
-        + tile(tr('rp.people'), `${(k.workUtil * 100).toFixed(0)}%`, tr('rp.peopleSub', { u: k.unpacked, p: k.packed }))
-        + tile(tr('rp.stgWait'), fmtMin(k.stgWait.avg), `p90 ${fmtMin(k.stgWait.p90)}`);
+        + tile(tr(fleet && !U ? 'rp.utilFleet' : 'rp.util'), `${(k.util * 100).toFixed(0)}%`, `${tr('sh.kCharge')} ${(k.charge * 100).toFixed(0)}% · ${tr('rp.idle')} ${(k.idle * 100).toFixed(0)}%`)
+        + (fleet ? tile(tr('rp.traffic'), mins(k.traffic), tr('rp.trafficSub', { pct: (k.trafficShare * 100).toFixed(0), n: k.yields }))
+            + tile(tr('rp.chgq'), mins(k.chgq), tr('rp.recoveries', { n: k.recoveries })) : '')
+        + tile(tr('rp.dist'), `${(k.dist / 1000).toFixed(2)} km`, k.energyPerTask !== null ? `${k.energyPerTask.toFixed(3)} kWh/${tr('rp.task')}` : '');
+    const kw = kAll;
+    $('rpTiles').innerHTML += tile(tr('rp.inOut'), `${kw.arrived} / ${kw.shipped}`, `${tr('rp.inOutSub')} · ${tr('rp.backlogIn', { n: kw.backlogIn })}`)
+        + tile(tr('rp.orders'), `${kw.ordersDone} / ${kw.ordersIn}`, tr('rp.ordersSub', { n: kw.backlogPicks }))
+        + tile(tr('rp.d2s'), fmtMin(kw.dockToStock.avg), `p90 ${fmtMin(kw.dockToStock.p90)}`)
+        + tile(tr('rp.orderReady'), fmtMin(kw.orderReady.avg), `p90 ${fmtMin(kw.orderReady.p90)}`)
+        + tile(tr('rp.failed'), kw.failed, tr('rp.failedSub', { ok: kw.retriedOk, stuck: kw.stuck }))
+        + tile(tr('rp.people'), `${(kw.workUtil * 100).toFixed(0)}%`, tr('rp.peopleSub', { u: kw.unpacked, p: kw.packed }))
+        + tile(tr('rp.stgWait'), fmtMin(kw.stgWait.avg), `p90 ${fmtMin(kw.stgWait.p90)}`);
     const cs = st.capStart.store, ce = (sh.running ? capacity(S) : st.capEnd || capacity(S)).store;
     $('rpTiles').innerHTML += tile(tr('rp.storeTile'), `${Math.round(100 * cs.used / (cs.cap || 1))}% → ${Math.round(100 * ce.used / (ce.cap || 1))}%`, tr('rp.storeSub', { a: cs.used, b: ce.used, cap: ce.cap }));
 
     // Throughput per jam (per flow)
-    const hours = st.hourly.map((_, i) => clock(i * 3600));
+    const hourly = st.hourly.map(() => Object.fromEntries(FLOWS.map((f) => [f, 0])));
+    for (const t of tasks) { const h = Math.floor(t.t / 3600); if (hourly[h]) hourly[h][t.flow]++; }
+    const hours = hourly.map((_, i) => clock(i * 3600));
     legend('lgThroughput', FLOWS.map((f) => [tr(`flow.${f}`), FLOW_COLOR[f]]));
     stackedBars($('chThroughput'), {
         categories: hours.length ? hours : ['-'],
-        series: FLOWS.map((f) => ({ label: tr(`flow.${f}`), color: FLOW_COLOR[f], values: st.hourly.map((hh) => hh[f]) })),
+        series: FLOWS.map((f) => ({ label: tr(`flow.${f}`), color: FLOW_COLOR[f], values: hourly.map((hh) => hh[f]) })),
         tipTitle: (i) => `${clock(i * 3600)}–${clock((i + 1) * 3600)}`, totalLabel: tr('rp.total'),
     });
     // Waktu AGV per jam (bekerja / mengecas / idle), dalam menit
     legend('lgState', STATES.map((s) => [tr(`state2.${s}`), STATE_COLOR[s]]));
+    const hs = U ? (st.unitHourly[U] || []) : st.hourlyState;
     stackedBars($('chState'), {
-        categories: st.hourlyState.length ? st.hourlyState.map((_, i) => clock(i * 3600)) : ['-'],
-        series: STATES.map((s) => ({ label: tr(`state2.${s}`), color: STATE_COLOR[s], values: st.hourlyState.map((hh) => hh[s] / 60 / nUnits) })),
+        categories: hs.length ? hs.map((_, i) => clock(i * 3600)) : ['-'],
+        series: STATES.map((s) => ({ label: tr(`state2.${s}`), color: STATE_COLOR[s], values: hs.map((hh) => hh[s] / 60 / nUnits) })),
         fmt: (v) => `${v.toFixed(1)} min`, axisFmt: (v) => `${Math.round(v)}`, yMax: 60,
         tipTitle: (i) => `${clock(i * 3600)}–${clock((i + 1) * 3600)}`, totalLabel: tr('rp.total'),
     });
     const xs = st.samples.map((p) => p.t);
-    // Per AGV (armada): tugas, porsi waktu, jarak
-    const ids = Object.keys(st.unitT || {}).map(Number).sort((a, b) => a - b);
-    $('rpUnits').parentElement.style.display = ids.length > 1 ? '' : 'none';
-    if (ids.length > 1) {
-        $('rpUnits').innerHTML = `<thead><tr><th>AGV</th><th>${tr('rp.count')}</th><th>${tr('state2.work')}</th><th>${tr('state2.charge')}</th><th>${tr('state2.idle')}</th><th>${tr('rp.dist')}</th></tr></thead><tbody>`
+    // Per AGV (armada): tugas, porsi waktu, jarak, lalu lintas (baris AGV terfilter ditebalkan)
+    $('rpUnits').parentElement.style.display = fleet ? '' : 'none';
+    if (fleet) {
+        $('rpUnits').innerHTML = `<thead><tr><th>AGV</th><th>${tr('rp.count')}</th><th>${tr('state2.work')}</th><th>${tr('state2.charge')}</th><th>${tr('state2.idle')}</th><th>${tr('rp.dist')}</th><th>${tr('rp.trafficCol')}</th><th>${tr('rp.yieldsCol')}</th><th>${tr('rp.chgqCol')}</th></tr></thead><tbody>`
             + ids.map((id) => {
                 const u = st.unitT[id], tot = u.work + u.charge + u.idle || 1, ts = st.tasks.filter((t) => t.agv === id);
-                return `<tr><td>${id}</td><td>${ts.length}</td><td>${Math.round(100 * u.work / tot)}%</td><td>${Math.round(100 * u.charge / tot)}%</td><td>${Math.round(100 * u.idle / tot)}%</td><td>${(ts.reduce((m, t) => m + t.dist, 0) / 1000).toFixed(2)} km</td></tr>`;
+                return `<tr${id === U ? ' class="sel"' : ''}><td>${id}</td><td>${ts.length}</td><td>${Math.round(100 * u.work / tot)}%</td><td>${Math.round(100 * u.charge / tot)}%</td><td>${Math.round(100 * u.idle / tot)}%</td><td>${(ts.reduce((m, t) => m + t.dist, 0) / 1000).toFixed(2)} km</td><td>${mins(u.traffic || 0)}</td><td>${u.yields || 0}</td><td>${mins(u.chgq || 0)}</td></tr>`;
             }).join('') + '</tbody>';
     }
-    // SOC baterai (satu seri: tanpa legenda)
-    lines($('chSoc'), { x: xs, series: [{ label: 'SOC', color: STATE_COLOR.charge, values: st.samples.map((p) => p.soc) }], yMax: 100, fmt: (v) => `${Math.round(v)}%`, xFmt: clock });
+    // SOC baterai (satu seri: rata-rata armada, atau AGV terfilter)
+    const socOf = (p) => (U && p.socs ? p.socs[U - 1] ?? p.soc : p.soc);
+    lines($('chSoc'), { x: xs, series: [{ label: U ? `SOC AGV ${U}` : 'SOC', color: STATE_COLOR.charge, values: st.samples.map(socOf) }], yMax: 100, fmt: (v) => `${Math.round(v)}%`, xFmt: clock });
     // Isi zona
     legend('lgZones', [['IN', ZONE_COLOR.in], ['STG', ZONE_COLOR.stg], ['OUT', ZONE_COLOR.out]]);
     lines($('chZones'), {
@@ -199,7 +245,7 @@ export function renderReport() {
         + capRow(tr('tool.storage'), 'store') + capRow('IN', 'in') + capRow('STG', 'stg') + capRow('OUT', 'out')
         + `<tr><td>${tr('rp.misplaced')}</td><td>${(100 * (c0.misplaced || 0)).toFixed(0)}%</td><td>${(100 * (c1.misplaced || 0)).toFixed(0)}%</td><td></td></tr></tbody>`;
     // ABC: jumlah picking & jarak rata-rata tugas picking per kelas
-    const picks = st.tasks.filter((t) => t.flow === 'pick');
+    const picks = tasks.filter((t) => t.flow === 'pick');
     $('rpAbc').innerHTML = `<thead><tr><th>${tr('rp.class')}</th><th>${tr('rp.picks')}</th><th>${tr('rp.share')}</th><th>${tr('rp.avgDist')}</th></tr></thead><tbody>`
         + ABC.map((k) => {
             const ts = picks.filter((t) => t.abc === k);
@@ -210,7 +256,7 @@ export function renderReport() {
     // Heatmap lalu lintas
     const lay = S.layout, d = S.dim;
     heatmap($('chHeat'), {
-        AL: d.AL, AW: d.AW, heat: st.heat, nx: st.heatNx, nz: st.heatNz, res: st.heatRes,
+        AL: d.AL, AW: d.AW, heat: U ? st.unitHeat[U] || new Float32Array(st.heatNx * st.heatNz) : st.heat, nx: st.heatNx, nz: st.heatNz, res: st.heatRes,
         drawBase: (g, toPx) => {
             const rect = (x0, z0, x1, z1) => { const [a, b] = toPx(x0, z0), [c, e] = toPx(x1, z1); return [a, b, c - a, e - b]; };
             g.fillStyle = '#1d2126'; g.fillRect(...rect(-d.AL / 2, -d.AW / 2, d.AL / 2, d.AW / 2));
@@ -226,7 +272,7 @@ export function renderReport() {
     const cmp = $('rpCmp');
     cmp.parentElement.style.display = prevRun ? '' : 'none';
     if (prevRun) {
-        const p = prevRun.kpis;
+        const p = prevRun.kpis, k = kAll;
         const changed = Object.keys(sh.cfg).filter((key) => key !== 'seed' && String(sh.cfg[key]) !== String(prevRun.cfg[key]))
             .map((key) => `${tr(`sh.${key === 'start' ? 'startT' : key === 'end' ? 'endT' : key}`).replace(/<[^>]+>/g, '')}: ${prevRun.cfg[key]} → ${sh.cfg[key]}`);
         const r = (label, a, b, f, better) => {
@@ -245,19 +291,47 @@ export function renderReport() {
 
     // Tabel per flow (juga tampilan tabel untuk chart throughput)
     const byFlow = FLOWS.map((f) => {
-        const ts = st.tasks.filter((t) => t.flow === f);
+        const ts = tasks.filter((t) => t.flow === f);
         const avg = (key) => (ts.length ? ts.reduce((m, t) => m + t[key], 0) / ts.length : null);
         return `<tr><td><i style="background:${FLOW_COLOR[f]}"></i>${tr(`flow.${f}`)}</td><td>${ts.length}</td><td>${fmtMin(avg('dur'))}</td><td>${avg('dist') === null ? '-' : avg('dist').toFixed(1) + ' m'}</td><td>${avg('energy') === null ? '-' : avg('energy').toFixed(3) + ' kWh'}</td></tr>`;
     }).join('');
     $('rpTable').innerHTML = `<thead><tr><th>${tr('rp.flow')}</th><th>${tr('rp.count')}</th><th>${tr('rp.avgDur')}</th><th>${tr('rp.avgDist')}</th><th>${tr('rp.avgEnergy')}</th></tr></thead><tbody>${byFlow}</tbody>`;
     const lt = (label, q) => `<tr><td>${label}</td><td>${q.n}</td><td>${fmtMin(q.avg)}</td><td>${fmtMin(q.p90)}</td></tr>`;
     $('rpLead').innerHTML = `<thead><tr><th>${tr('rp.metric')}</th><th>n</th><th>${tr('rp.avg')}</th><th>p90</th></tr></thead><tbody>`
-        + lt(tr('rp.d2s'), k.dockToStock) + lt(tr('rp.orderReady'), k.orderReady) + lt(tr('rp.dockWait'), k.dockWait) + lt(tr('rp.stgWait'), k.stgWait) + '</tbody>';
+        + lt(tr('rp.d2s'), kw.dockToStock) + lt(tr('rp.orderReady'), kw.orderReady) + lt(tr('rp.dockWait'), kw.dockWait) + lt(tr('rp.stgWait'), kw.stgWait) + '</tbody>';
+}
+
+// Estimasi biaya & ROI (seluruh armada, tidak ikut filter AGV): biaya per pemindahan palet AGV vs baseline
+// forklift manual berawak dengan throughput yang sama, penghematan per shift / bulan, payback.
+function renderCost() {
+    const S = getSim();
+    if (!S || !S.shift) return;
+    const sh = S.shift, k = shiftKpis(S), c = readCostCfg();
+    const n = Math.max(1, Object.keys(sh.stats.unitT || {}).length);
+    const e = costEstimate(k, sh.dur, n, c, CHARGE_EFF);
+    const nf = new Intl.NumberFormat(getLang() === 'id' ? 'id-ID' : 'en-US', { maximumFractionDigits: 0 });
+    const nf2 = new Intl.NumberFormat(getLang() === 'id' ? 'id-ID' : 'en-US', { maximumFractionDigits: 2 });
+    const money = (v) => (v === null || !isFinite(v) ? '-' : `${v < 0 ? '−' : ''}${c.currency} ${(Math.abs(v) >= 100 ? nf : nf2).format(Math.abs(v))}`);
+    const tile = (label, val, sub, cls = '') => `<div class="tile"><small>${label}</small><b class="${cls}">${val}</b><span>${sub}</span></div>`;
+    const good = (v) => (v > 0 ? 'good' : v < 0 ? 'bad' : '');
+    $('rpCost').innerHTML = tile(tr('cost.perMove'), money(e.agvPerMove), tr('cost.vsManual', { v: money(e.manualPerMove) }))
+        + tile(tr('cost.saveShift'), money(e.saveShift), tr('cost.savePct', { pct: (e.savePct * 100).toFixed(0) }), good(e.saveShift))
+        + tile(tr('cost.saveMonth'), money(e.saveMonth), tr('cost.saveYear', { v: money(e.saveYear) }), good(e.saveMonth))
+        + tile(tr('cost.payback'), e.payback !== null ? tr('cost.months', { n: e.payback.toFixed(1) }) : '-', tr(c.setup > 0 ? (e.saveMonth > 0 ? 'cost.paybackSub' : 'cost.noSave') : 'cost.noSetup'));
+    const row = (label, a, b) => `<tr><td>${label}</td><td>${a}</td><td>${b}</td></tr>`;
+    $('rpCostTable').innerHTML = `<thead><tr><th>${tr('cost.item')}</th><th>${tr('cost.agvCol', { n })}</th><th>${tr('cost.manualCol', { n: e.ops })}</th></tr></thead><tbody>`
+        + row(tr('cost.equip'), `${money(e.agv.lease)} <small>(${n} × ${money(c.agvShift)})</small>`, `${money(e.manual.forklifts)} <small>(${e.ops} × ${money(c.forkliftShift)})</small>`)
+        + row(tr('cost.labour'), `${money(e.agv.supervision)} <small>(${c.supervisor} FTE)</small>`, `${money(e.manual.labour)} <small>(${e.ops} × ${e.H.toFixed(1)} h)</small>`)
+        + row(tr('cost.energy'), `${money(e.agv.energy)} <small>(${e.gridKwh.toFixed(1)} kWh)</small>`, `<small>${tr('cost.inForklift')}</small>`)
+        + `<tr class="sum"><td>${tr('cost.total')}</td><td>${money(e.agv.total)}</td><td>${money(e.manual.total)}</td></tr>`
+        + row(tr('cost.perMoveRow', { n: e.moves }), money(e.agvPerMove), money(e.manualPerMove))
+        + `<tr><td colspan="3" class="note">${tr('cost.note', { ops: e.ops, rate: c.manualRate, ph: k.perHour.toFixed(1), eff: Math.round(CHARGE_EFF * 100) })}${e.frac < 0.999 ? ' ' + tr('cost.prorated', { pct: Math.round(e.frac * 100) }) : ''}</td></tr></tbody>`;
 }
 
 function download(name, text) {
     const a = document.createElement('a');
-    a.href = URL.createObjectURL(new Blob([text], { type: 'text/csv' }));
+    // BOM UTF-8: tanpa ini Excel membaca file sebagai ANSI dan "→" jadi "â†’"
+    a.href = URL.createObjectURL(new Blob(['﻿' + text], { type: 'text/csv;charset=utf-8' }));
     a.download = name;
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
@@ -269,12 +343,17 @@ function exportCsv(kind) {
     const sh = S.shift, st = sh.stats;
     const clock = (t) => hhmm(clockOf(sh, sh.t0 + t));
     if (kind === 'samples') {
-        const rows = [['time', 'sim_s', 'soc_pct', 'in_pallets', 'stg_pallets', 'out_pallets', 'stock_pallets', 'inbound_waiting', 'picks_pending', 'staging_in_work', 'storage_util_pct', 'agv_state']];
-        for (const p of st.samples) rows.push([clock(p.t), p.t.toFixed(0), p.soc.toFixed(2), p.inN, p.stgN, p.outN, p.stock, p.waitingIn, p.picks, p.stgWork || 0, (p.storeUtil || 0).toFixed(1), p.state]);
+        const n = Math.max(0, ...st.samples.map((p) => (p.socs || []).length));
+        const per = n > 1 ? Array.from({ length: n }, (_, i) => [`agv${i + 1}_soc_pct`, `agv${i + 1}_state`]).flat() : [];
+        const rows = [['time', 'sim_s', 'soc_pct', 'in_pallets', 'stg_pallets', 'out_pallets', 'stock_pallets', 'inbound_waiting', 'picks_pending', 'staging_in_work', 'storage_util_pct', 'agv_state', ...per]];
+        for (const p of st.samples) {
+            const extra = n > 1 ? Array.from({ length: n }, (_, i) => [p.socs ? p.socs[i] : '', p.states ? p.states[i] : '']).flat() : [];
+            rows.push([clock(p.t), p.t.toFixed(0), p.soc.toFixed(2), p.inN, p.stgN, p.outN, p.stock, p.waitingIn, p.picks, p.stgWork || 0, (p.storeUtil || 0).toFixed(1), p.state, ...extra]);
+        }
         download('shift-timeseries.csv', rows.map((r) => r.join(',')).join('\n'));
     } else {
-        const rows = [['time', 'sim_s', 'flow', 'abc_class', 'task', 'duration_s', 'distance_m', 'energy_kwh']];
-        for (const t of st.tasks) rows.push([clock(t.t), t.t.toFixed(0), t.flow, t.abc || '', `"${t.label}"`, t.dur.toFixed(1), t.dist.toFixed(2), t.energy.toFixed(4)]);
+        const rows = [['time', 'sim_s', 'agv', 'flow', 'abc_class', 'task', 'duration_s', 'distance_m', 'energy_kwh']];
+        for (const t of st.tasks) rows.push([clock(t.t), t.t.toFixed(0), t.agv || 1, t.flow, t.abc || '', `"${t.label}"`, t.dur.toFixed(1), t.dist.toFixed(2), t.energy.toFixed(4)]);
         download('shift-tasks.csv', rows.map((r) => r.join(',')).join('\n'));
     }
 }

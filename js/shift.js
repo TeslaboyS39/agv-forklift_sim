@@ -4,7 +4,8 @@
 //   - order outbound masuk berisi N palet -> palet stok dipesan untuk dipicking
 //   - truk outbound mengambil semua palet siap kirim di zona OUT
 //   - permintaan clustering (pindah satu palet antar lokasi storage)
-// Dispatcher memberi AGV satu tugas setiap kali AGV bebas: pekerjaan yang paling lama menunggu dulu.
+// Dispatcher memberi AGV satu tugas setiap kali AGV bebas: pekerjaan yang paling lama menunggu dulu, ke AGV
+// bebas terdekat (jarak lorong |dx|+|dz|) yang baterainya cukup; AGV berbaterai lemah ke charger.
 //   load (STG->OUT), putaway (STG->storage), unload (IN->STG), pick (storage->STG), cluster (storage->storage)
 // Staging adalah area kerja manusia: palet dari IN harus di-unpacking dan palet order harus di-packing
 // (stretch wrap, label) dulu sebelum AGV boleh mengambilnya lagi. Jumlah pekerja terbatas; palet antre
@@ -35,7 +36,10 @@ export const STATES = ['work', 'charge', 'idle'];
 const STG_BONUS = { load: 600, putaway: 600 };   // s: staging dikosongkan lebih dulu (buffer kecil)
 const SAMPLE_EVERY = 60;      // s waktu sim antar sampel deret waktu
 const HEAT_RES = 0.5;         // m per sel heatmap lalu lintas
-const KEEP_FINISHED = 40;     // tugas selesai yang tetap tampil di antrian
+const KEEP_FINISHED = 60;     // tugas selesai yang tetap tampil di antrian
+const TRAVEL_V = 0.8;         // m/s: kecepatan rata-rata untuk menimbang jarak AGV ke tugas (detik tempuh vs detik menunggu)
+const PIN_S = 20;             // s: tugas yang dipesan untuk satu AGV tapi belum diambil dilepas ke AGV mana pun
+export const CHARGE_EFF = 0.9; // efisiensi charger (energi dari jaringan = energi baterai / efisiensi), untuk biaya listrik
 
 export function defaultShiftCfg() {
     return { start: '08:00', end: '16:00', inEvery: 20, inQty: 2, orderEvery: 20, orderQty: 2, shipEvery: 30, clusterEvery: 30, jitter: 20, unpackMin: 6, packMin: 8, workers: 2, slotting: 'abc' };
@@ -94,8 +98,8 @@ export function startShift(S, sc, seed = (Math.random() * 2 ** 31) | 0) {
         workers: new Array(Math.max(1, Math.round(sc.workers))).fill(S.time),   // waktu tiap pekerja staging bebas
         stats: {
             samples: [], stateT: { work: 0, charge: 0, idle: 0 }, flowDone: Object.fromEntries(FLOWS.map((f) => [f, 0])),
-            failed: 0, hourly: [], hourlyState: [], tasks: [], dockToStock: [], orderReady: [], dockWait: [],
-            stgWait: [], workBusy: 0, unpacked: 0, packed: 0,
+            failed: 0, stuck: 0, retriedOk: 0, hourly: [], hourlyState: [], tasks: [], dockToStock: [], orderReady: [], dockWait: [],
+            stgWait: [], workBusy: 0, unpacked: 0, packed: 0, unitT: {}, unitHourly: {}, unitHeat: {},
             arrived: 0, shipped: 0, ordersIn: 0, ordersDone: 0, heat: new Float32Array(nx * nz), heatNx: nx, heatNz: nz, heatRes: HEAT_RES, sampleT: 0,
         },
     };
@@ -109,6 +113,8 @@ export function startShift(S, sc, seed = (Math.random() * 2 ** 31) | 0) {
         L.abc = sc.slotting === 'abc' && s && !s.zone && rand() < 0.8 ? sh.slotClass.get(s) : randomAbc();
     }
     for (const u of units(S)) u.auto.running = true;   // seluruh armada ikut bekerja
+    // penghitung kumulatif autopilot saat shift mulai (kejadian mengalah & pemulihan dihitung selisihnya)
+    sh.base = Object.fromEntries(units(S).map((u) => [u.id, { yields: u.auto.yields || 0, recoveries: u.auto.recoveries || 0 }]));
     sample(S);
     sh.stats.capStart = capacity(S);
     return sh;
@@ -210,16 +216,17 @@ const zoneSlots = (S, z) => S.layout.slots.filter((s) => s.zone === z);
 const storageSlots = (S) => S.layout.slots.filter((s) => !s.zone);
 
 // Palet yang bisa diambil dari kumpulan slot dengan status flow tertentu (urut terdekat ke AGV).
-function sources(S, slots, flow) {
+function sources(S, slots, flow, a = S.agv) {
     const out = [];
-    for (const s of slots) if (!avoided(S, s)) for (const L of accessible(S, s)) if (L.flow === flow && !L.skip && !busyWork(S, L)) out.push({ slot: s, L });
-    const a = S.agv;
+    for (const s of slots) if (!avoided(S, s)) for (const L of accessible(S, s)) if (L.flow === flow && !(L.skipUntil > S.time) && !busyWork(S, L)) out.push({ slot: s, L });
     return out.sort((p, q) => Math.hypot(p.slot.x - a.x, p.slot.z - a.z) - Math.hypot(q.slot.x - a.x, q.slot.z - a.z));
 }
 
 // Slot yang baru saja membuat tugas gagal (mis. jalan aksesnya tertutup) dihindari sementara.
 const AVOID_S = 1800;
 const AVOID_FLEET_S = 300;
+// Palet yang gagal sebanyak ini dianggap macet: tidak dicoba otomatis lagi, perlu tindakan (tombol ulangi).
+export const MAX_TRIES = 3;
 const avoided = (S, s) => {
     const sh = S.shift, t = sh.avoid && sh.avoid.get(s);
     return (t !== undefined && S.time < t) || Boolean(sh.reserved && sh.reserved.has(s));   // reserved = dipakai tugas lain (armada)
@@ -246,44 +253,56 @@ function startWork(S, L) {
 
 const pick = (arr) => arr[Math.floor(rand() * arr.length)];
 
-// Satu tugas berikutnya, atau null bila tidak ada pekerjaan yang bisa dikerjakan.
+// Kandidat tugas berikutnya untuk AGV di posisi ref (tanpa efek samping), atau null bila tidak ada pekerjaan.
 // Dipilih pekerjaan yang paling lama menunggu (FIFO antar flow) supaya inbound dan outbound sama-sama
 // terlayani saat gudang sibuk; flow yang mengosongkan staging mendapat bonus, clustering hanya saat senggang.
-function nextTask(S) {
+function planTask(S, ref) {
     const sh = S.shift, now = S.time;
+    const sources_ = (slots, flow) => sources(S, slots, flow, ref);
     const stg = zoneSlots(S, 'stg'), store = storageSlots(S);
     const orderT = (id) => { const o = sh.orders.find((q) => q.id === id); return o ? o.t : now; };
     const cand = [];
     const add = (flow, src, dst, age) => { if (src && dst) cand.push({ flow, src, dst, score: age + (STG_BONUS[flow] || 0) }); };
-    for (const src of sources(S, stg, 'out').slice(0, 1)) add('load', src, bestDest(S, zoneSlots(S, 'out'), src.slot.x, src.slot.z), now - orderT(src.L.order));
-    for (const src of sources(S, stg, 'in').slice(0, 1)) add('putaway', src, putawayDest(S, src), now - (src.L.arrivedAt ?? now));
-    for (const src of sources(S, zoneSlots(S, 'in'), 'in').slice(0, 1)) add('unload', src, bestDest(S, stg, src.slot.x, src.slot.z), now - (src.L.arrivedAt ?? now));
+    for (const src of sources_(stg, 'out').slice(0, 1)) add('load', src, bestDest(S, zoneSlots(S, 'out'), src.slot.x, src.slot.z), now - orderT(src.L.order));
+    for (const src of sources_(stg, 'in').slice(0, 1)) add('putaway', src, putawayDest(S, src), now - (src.L.arrivedAt ?? now));
+    for (const src of sources_(zoneSlots(S, 'in'), 'in').slice(0, 1)) add('unload', src, bestDest(S, stg, src.slot.x, src.slot.z), now - (src.L.arrivedAt ?? now));
     if (sh.pendingPicks.length) {
         // permintaan mengikuti kelas barang: palet fast moving lebih sering dipesan
-        const src = weighted(sources(S, store, 'stock'), (q) => ABC_WEIGHT[q.L.abc] || 1);
+        const src = weighted(sources_(store, 'stock'), (q) => ABC_WEIGHT[q.L.abc] || 1);
         if (src) add('pick', src, bestDest(S, stg, src.slot.x, src.slot.z), now - orderT(sh.pendingPicks[0]));
     }
     if (!cand.length && sh.clusterReq) {
         if (sh.cfg.slotting === 'abc') {
             // re-slotting: palet yang paling salah tempat (A jauh / C dekat) dipindah ke kelas lokasinya
             const rank = { A: 0, B: 1, C: 2 };
-            const mis = sources(S, store, 'stock').filter((q) => q.L.abc !== sh.slotClass.get(q.slot))
+            const mis = sources_(store, 'stock').filter((q) => q.L.abc !== sh.slotClass.get(q.slot))
                 .sort((p, q) => Math.abs(rank[q.L.abc] - rank[sh.slotClass.get(q.slot)]) - Math.abs(rank[p.L.abc] - rank[sh.slotClass.get(p.slot)]));
             for (const src of mis.slice(0, 5)) {
                 const dst = classDest(S, src.L.abc, src.slot.x, src.slot.z, src.slot, true);
                 if (dst) { add('cluster', src, dst, 0); break; }
             }
         } else {
-            const src = pick(sources(S, store, 'stock'));
+            const src = pick(sources_(store, 'stock'));
             if (src) add('cluster', src, pick(store.filter((s) => s !== src.slot && nextLevel(S, s))), 0);
         }
     }
     if (!cand.length) return null;
-    const c = cand.reduce((p, q) => (q.score > p.score ? q : p));
+    return cand.reduce((p, q) => (q.score > p.score ? q : p));
+}
+
+// Jadikan kandidat tugas di antrian; only = id AGV yang ditugasi (armada), atau null.
+function commitTask(S, c, only = null) {
+    const sh = S.shift;
     const meta = { flow: c.flow, L: c.src.L };
     if (c.flow === 'pick') { meta.order = sh.pendingPicks.shift(); c.src.L.flow = 'out'; }
+    if (c.src.L.fails) meta.attempt = c.src.L.fails + 1;
+    // Kartu gagal lama untuk palet / order yang sama digantikan tugas baru ini (bukan menumpuk sebagai "gagal")
+    const same = (t) => t.shift && t.status === 'fail' && !t.shift.stuck && (t.shift.L === c.src.L || (meta.order !== undefined && t.shift.order === meta.order) || (c.flow === 'cluster' && t.shift.flow === 'cluster'));
+    S.auto.queue = S.auto.queue.filter((t) => !same(t));
     if (c.flow === 'cluster') sh.clusterReq--;
-    return pushTask(S, { slot: c.src.slot, level: levelOf(S, c.src.L.bottom, c.src.slot) }, { slot: c.dst, level: null }, meta);
+    const t = pushTask(S, { slot: c.src.slot, level: levelOf(S, c.src.L.bottom, c.src.slot) }, { slot: c.dst, level: null }, meta);
+    if (only) { t.only = only; t.pinnedAt = S.time; }
+    return t;
 }
 
 // Pilih acak berbobot.
@@ -413,6 +432,7 @@ function trackTasks(S) {
             continue;
         }
         if (t.status === 'done') {
+            if (L) { if (L.fails) st.retriedOk++; L.fails = 0; }
             st.flowDone[flow]++;
             const h = Math.floor((S.time - sh.t0) / 3600);
             while (st.hourly.length <= h) st.hourly.push(Object.fromEntries(FLOWS.map((f) => [f, 0])));
@@ -430,13 +450,20 @@ function trackTasks(S) {
             // armada: kegagalan sering karena AGV lain (klaim rute, docking di sebelah) -> hindari slot lebih singkat
             const avoidS = S.fleet && S.fleet.length > 1 ? AVOID_FLEET_S : AVOID_S;
             for (const s of [t.from.slot, t.to.slot]) if (s) sh.avoid.set(s, S.time + avoidS);
-            if (L) L.skip = true;                       // jangan dipilih lagi (hindari gagal berulang)
+            if (L) {
+                // jangan dipilih dulu; setelah jeda dicoba lagi, sampai MAX_TRIES kali lalu ditandai macet
+                L.fails = (L.fails || 0) + 1;
+                t.shift.attempt = L.fails;
+                if (L.fails >= MAX_TRIES) { L.skipUntil = Infinity; L.stuck = true; t.shift.stuck = true; st.stuck++; }
+                else { L.skipUntil = S.time + avoidS; t.shift.retryAt = L.skipUntil; }
+            }
             if (flow === 'pick') { L.flow = 'stock'; sh.pendingPicks.unshift(t.shift.order); }
             if (flow === 'cluster') sh.clusterReq++;
         }
     }
     // Rapikan antrian: simpan beberapa tugas selesai terakhir saja (statistik sudah dicatat)
-    const fin = S.auto.queue.filter((t) => ['done', 'fail', 'cancel'].includes(t.status));
+    // (kartu palet macet tidak ikut dibuang: masih menunggu tindakan)
+    const fin = S.auto.queue.filter((t) => ['done', 'fail', 'cancel'].includes(t.status) && !(t.shift && t.shift.stuck && t.shift.L && t.shift.L.stuck));
     if (fin.length > KEEP_FINISHED) {
         const drop = new Set(fin.slice(0, fin.length - KEEP_FINISHED));
         S.auto.queue = S.auto.queue.filter((t) => !drop.has(t));
@@ -453,6 +480,7 @@ function sample(S) {
         inN: count('in'), stgN: count('stg'), outN: count('out'), stock: count('store'),
         waitingIn: sh.waitingIn.length, picks: sh.pendingPicks.length, state: agvState(S),
         socs: units(S).map((u) => (u.batt ? +u.batt.soc.toFixed(1) : 100)),
+        states: units(S).map(stateOf),
         stgWork: S.loads.filter((L) => busyWork(S, L)).length,
         storeUtil: (() => { const c = capacity(S).store; return c.cap ? 100 * c.used / c.cap : 0; })(),
     });
@@ -467,16 +495,25 @@ export function tickShift(S, dt) {
     // Statistik kontinu: status AGV, heatmap lalu lintas, sampel per menit
     const h = Math.floor((S.time - sh.t0) / 3600);
     while (st.hourlyState.length <= h) st.hourlyState.push({ work: 0, charge: 0, idle: 0 });
-    st.unitT ??= {};
     for (const u of units(S)) {   // waktu per status dijumlah untuk seluruh armada (utilisasi = rata-rata)
         const state = stateOf(u);
         st.stateT[state] += dt;
         st.hourlyState[h][state] += dt;
-        const ut = (st.unitT[u.id] ??= { work: 0, charge: 0, idle: 0 });
+        const ut = (st.unitT[u.id] ??= { work: 0, charge: 0, idle: 0, traffic: 0, chgq: 0, energy: 0, yields: 0, recoveries: 0 });
         ut[state] += dt;
+        // menunggu AGV lain (safety field, klaim rute, menepi) / antre charger; energi baterai terpakai (kWh)
+        const why = u.auto.waitWhy;
+        if (why === 'traffic') ut.traffic += dt; else if (why === 'charger') ut.chgq += dt;
+        if (u.batt) ut.energy += u.batt.drawW * dt / 3.6e6;
+        const uh = (st.unitHourly[u.id] ??= []);
+        while (uh.length <= h) uh.push({ work: 0, charge: 0, idle: 0 });
+        uh[h][state] += dt;
         if (Math.abs(u.agv.v) > 0.01) {
             const i = Math.floor((u.agv.x + S.dim.AL / 2) / HEAT_RES), j = Math.floor((u.agv.z + S.dim.AW / 2) / HEAT_RES);
-            if (i >= 0 && j >= 0 && i < st.heatNx && j < st.heatNz) st.heat[j * st.heatNx + i] += dt;
+            if (i >= 0 && j >= 0 && i < st.heatNx && j < st.heatNz) {
+                st.heat[j * st.heatNx + i] += dt;
+                (st.unitHeat[u.id] ??= new Float32Array(st.heatNx * st.heatNz))[j * st.heatNx + i] += dt;
+            }
         }
     }
     st.sampleT += dt;
@@ -506,41 +543,104 @@ export function tickShift(S, dt) {
     sh.dispatchT = 0;
     unloadTrucks(S);
     trackTasks(S);
-    // AGV bebas (SOC tertinggi dulu); jumlah tugas menunggu dijaga <= jumlah AGV bebas
-    // Parkir/charging bisa disela bila SOC cukup (opportunity charging di armada)
+    const fleet = S.fleet && S.fleet.length > 1;
+    for (const u of units(S)) {
+        const ut = st.unitT[u.id], b = sh.base && sh.base[u.id];
+        if (ut && b) { ut.yields = (u.auto.yields || 0) - b.yields; ut.recoveries = (u.auto.recoveries || 0) - b.recoveries; }
+    }
+    // tugas yang dipesan untuk satu AGV tapi tidak diambil (mis. AGV itu ke charger) dilepas ke armada
+    for (const t of S.auto.queue) if (t.status === 'wait' && t.pinnedAt !== undefined && S.time - t.pinnedAt > PIN_S) { t.only = null; t.pinnedAt = undefined; }
+    // AGV bebas. Parkir/charging bisa disela bila SOC cukup (opportunity charging di armada); AGV di bawah
+    // ambang cas tidak diberi tugas baru (autopilot mengirimnya ke charger).
     const okSoc = (u) => !u.batt || u.batt.soc >= S.cfg.chargeAt + 10;
-    const free = units(S).filter((u) => u.auto.running && !u.auto.job && !u.auto.held && !u.auto.clearOut && !(u.auto.coolUntil > S.time)
-        && (!u.auto.charge || (S.fleet && S.fleet.length > 1 && okSoc(u) && (u.auto.charge.park || ['charging', 'settle'].includes(u.auto.charge.phase)))))
-        .sort((p, q) => (q.batt ? q.batt.soc : 0) - (p.batt ? p.batt.soc : 0));
+    const lowSoc = (u) => u.batt && u.batt.soc < S.cfg.chargeAt;
+    const pinned = (u) => S.auto.queue.some((t) => t.status === 'wait' && t.only === u.id);
+    const free = units(S).filter((u) => u.auto.running && !u.auto.job && !u.auto.held && !u.auto.clearOut && !(u.auto.coolUntil > S.time) && !pinned(u)
+        && (!u.auto.charge || (fleet && okSoc(u) && (u.auto.charge.park || ['charging', 'settle'].includes(u.auto.charge.phase)))));
     if (!free.length) return;
     const sel = S.unit;
-    let waiting = S.auto.queue.filter((t) => t.status === 'wait' && !t.only).length;
+    const bind = (u) => { if (!S.fleet) return; if (S.unit) saveUnit(S, S.unit); bindUnit(S, u); };   // tanpa armada: state sudah di S
+    // 1) palet tertinggal di garpu: tugas pemulihan khusus AGV itu
+    let pool = [];
     for (const u of free) {
-        if (S.fleet) { if (S.unit) saveUnit(S, S.unit); bindUnit(S, u); }
-        sh.reserved = busySlots(S, S.fleet && S.fleet.length > 1);
-        if (S.carried.length) { if (!S.auto.queue.some((t) => t.status === 'wait' && t.only === u.id)) recoverTask(S, u.id); }
-        else if (waiting < free.length && nextTask(S)) { waiting++; interruptCharge(S); u.idleT = 0; }
-        else if (S.fleet && S.fleet.length > 1 && !S.auto.charge) {
-            u.idleT = (u.idleT || 0) + 0.5;
-            if (u.idleT > 2) { parkIdle(S); u.idleT = -20; }   // menganggur: minggir ke charger (gagal -> coba lagi 20 s kemudian)
-        }
+        bind(u);
+        sh.reserved = busySlots(S, fleet);
+        if (S.carried.length) recoverTask(S, u.id);
+        else if (!lowSoc(u) || !fleet) pool.push(u);
         sh.reserved = null;
     }
-    if (S.fleet && sel) { saveUnit(S, S.unit); bindUnit(S, sel); }
+    // 2) tugas paling mendesak ke AGV terdekat: nilai = lama menunggu - waktu tempuh AGV ke palet. Tugas manual
+    //    yang belum dipesan (tanpa only) akan diambil AGV bebas sendiri, jadi sisakan AGV sebanyak itu.
+    let slots = pool.length - S.auto.queue.filter((t) => t.status === 'wait' && !t.only).length;
+    const given = new Set();
+    while (slots > 0 && pool.length) {
+        let best = null;
+        for (const u of pool) {
+            bind(u);
+            sh.reserved = busySlots(S, fleet);
+            const c = planTask(S, u.agv);
+            sh.reserved = null;
+            if (!c) continue;
+            const key = c.score - (Math.abs(c.src.slot.x - u.agv.x) + Math.abs(c.src.slot.z - u.agv.z)) / TRAVEL_V;
+            if (!best || key > best.key) best = { u, c, key };
+        }
+        if (!best) break;
+        bind(best.u);
+        commitTask(S, best.c, fleet ? best.u.id : null);
+        interruptCharge(S);
+        best.u.idleT = 0;
+        given.add(best.u);
+        pool = pool.filter((u) => u !== best.u);
+        slots--;
+    }
+    // 3) sisanya menganggur: minggir ke charger (gagal -> coba lagi 20 s kemudian)
+    if (fleet) {
+        for (const u of free) {
+            if (given.has(u) || u.auto.charge) continue;
+            bind(u);
+            if (S.carried.length) continue;
+            u.idleT = (u.idleT || 0) + 0.5;
+            if (u.idleT > 2) { parkIdle(S); u.idleT = -20; }
+        }
+    }
+    if (S.fleet && sel) bind(sel);
 }
 
-// Ringkasan angka utama untuk panel & laporan.
-export function shiftKpis(S) {
+// Tugas shift yang palet-nya macet (gagal MAX_TRIES kali) dan masih menunggu tindakan.
+export const stuckTasks = (S) => S.auto.queue.filter((t) => t.shift && t.status === 'fail' && t.shift.stuck && t.shift.L && t.shift.L.stuck);
+
+// Tombol ulangi untuk tugas shift macet: palet & slotnya boleh dipilih lagi oleh dispatcher (kartu lama dihapus).
+export function releaseStuck(S, t) {
+    if (!S.shift || !t || !t.shift || !t.shift.stuck) return false;
+    const L = t.shift.L;
+    if (L) { L.stuck = false; L.fails = 0; L.skipUntil = 0; }
+    for (const s of [t.from.slot, t.to.slot]) if (s && S.shift.avoid) S.shift.avoid.delete(s);
+    S.auto.queue = S.auto.queue.filter((x) => x !== t);
+    return true;
+}
+
+// Ringkasan angka utama untuk panel & laporan. unit = id AGV: metrik AGV (tugas, utilisasi, jarak, energi,
+// lalu lintas) hanya untuk AGV itu; metrik gudang (palet, order, lead time) tetap untuk seluruh gudang.
+export function shiftKpis(S, unit = null) {
     const sh = S.shift, st = sh.stats;
     const el = Math.max(1, (sh.running ? S.time : sh.endT ?? S.time) - sh.t0);
-    const done = FLOWS.reduce((m, f) => m + st.flowDone[f], 0);
-    const tot = st.stateT.work + st.stateT.charge + st.stateT.idle || 1;
+    const tasks = unit ? st.tasks.filter((t) => t.agv === unit) : st.tasks;
+    const done = unit ? tasks.length : FLOWS.reduce((m, f) => m + st.flowDone[f], 0);
+    const uts = Object.entries(st.unitT || {}).filter(([id]) => !unit || +id === unit).map(([, u]) => u);
+    const sum = (k) => uts.reduce((m, u) => m + (u[k] || 0), 0);
+    const stT = unit ? { work: sum('work'), charge: sum('charge'), idle: sum('idle') } : st.stateT;
+    const tot = stT.work + stT.charge + stT.idle || 1;
     const avg = (a) => (a.length ? a.reduce((m, x) => m + x, 0) / a.length : null);
     const pct = (a, p) => { if (!a.length) return null; const s = [...a].sort((x, y) => x - y); return s[Math.min(s.length - 1, Math.floor(p * s.length))]; };
-    const energy = st.tasks.reduce((m, t) => m + t.energy, 0);
+    const energy = tasks.reduce((m, t) => m + t.energy, 0);
+    const traffic = sum('traffic');
     return {
-        elapsed: el, done, perHour: done / (el / 3600), failed: st.failed,
-        util: st.stateT.work / tot, charge: st.stateT.charge / tot, idle: st.stateT.idle / tot,
+        elapsed: el, done, perHour: done / (el / 3600), failed: st.failed, stuck: stuckTasks(S).length, retriedOk: st.retriedOk || 0,
+        util: stT.work / tot, charge: stT.charge / tot, idle: stT.idle / tot,
+        nUnits: Math.max(1, uts.length), workT: stT.work,
+        // lalu lintas: waktu menunggu AGV lain, porsinya dari waktu kerja, kejadian mengalah, pemulihan
+        traffic, trafficShare: stT.work ? traffic / stT.work : 0, yields: sum('yields'), recoveries: sum('recoveries'),
+        chgq: sum('chgq'), batteryKwh: sum('energy'),
         arrived: st.arrived, shipped: st.shipped, ordersIn: st.ordersIn, ordersDone: st.ordersDone,
         backlogIn: sh.waitingIn.length, backlogPicks: sh.pendingPicks.length,
         dockToStock: { avg: avg(st.dockToStock), p90: pct(st.dockToStock, 0.9), n: st.dockToStock.length },
@@ -550,6 +650,6 @@ export function shiftKpis(S) {
         workUtil: Math.min(1, st.workBusy / (sh.workers.length * el)), unpacked: st.unpacked, packed: st.packed,
         stgWork: S.loads.filter((L) => busyWork(S, L)).length,
         energyPerTask: done ? energy / done : null,
-        dist: st.tasks.reduce((m, t) => m + t.dist, 0),
+        dist: tasks.reduce((m, t) => m + t.dist, 0),
     };
 }
