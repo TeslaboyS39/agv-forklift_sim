@@ -5,6 +5,7 @@
 import { MAST_T, MAX_STEER } from './constants.js';
 import { tr } from './i18n.js';
 import { toWorld } from './geometry.js';
+import { planSolids } from './fleet.js';
 
 const RES = 0.05;             // resolusi occupancy grid (m)
 const MARGIN = 0.05;          // jarak aman minimum ke palet / dinding (m)
@@ -30,7 +31,7 @@ export function buildOccupancy(S, margin = MARGIN) {
     }
     // palet + pile charger + tiang rak (beam tidak: berada di dalam baris rak yang ditutup blockStorage,
     // dan garpu/muatan saat berjalan lewat di bawah beam level 2)
-    const solids = [...S.loads.filter((L) => !L.carried), ...(S.obstacles || []).filter((ob) => !ob.y0)];
+    const solids = [...S.loads.filter((L) => !L.carried), ...(S.obstacles || []).filter((ob) => !ob.y0), ...planSolids(S)];
     for (const L of solids) {
         const o = L.o, hx = o.hx + margin, hz = o.hz + margin;
         const ex = hx * Math.abs(o.c) + hz * Math.abs(o.s), ez = hx * Math.abs(o.s) + hz * Math.abs(o.c);

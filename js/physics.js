@@ -25,7 +25,7 @@ export function settleLoad(S, L) {
 // ----------------------------------------------------------------------
 
 // Bentuk tabrakan AGV (bodi+mast, 2 garpu, muatan yang dibawa) pada pose p.
-export function agvShapes(S, p, forkY) {
+export function agvShapes(S, p, forkY, carriedList = S.carried) {
     const d = S.dim;
     const [bx, bz] = toWorld(p.x, p.z, p.yaw, MAST_T / 2, 0);
     const body = { o: obb(bx, bz, d.L / 2 + MAST_T / 2, d.W / 2, p.yaw), y0: 0, y1: d.mastH };
@@ -33,7 +33,7 @@ export function agvShapes(S, p, forkY) {
         const [tx, tz] = toWorld(p.x, p.z, p.yaw, d.L / 2 + MAST_T + d.forkLen / 2, sg * d.spread / 2);
         return { o: obb(tx, tz, d.forkLen / 2, d.tineW / 2, p.yaw), y0: forkY, y1: forkY + TINE_T };
     });
-    const carried = S.carried.map((cr) => {
+    const carried = carriedList.map((cr) => {
         const [lx, lz] = toWorld(p.x, p.z, p.yaw, cr.lx, cr.lz);
         const yaw = p.yaw + cr.dyaw, b = forkY + cr.dy;
         return { load: cr.load, x: lx, z: lz, yaw, o: obb(lx, lz, d.pd / 2, d.pw / 2, yaw), y0: b, y1: b + d.loadH };
@@ -50,7 +50,7 @@ function inBounds(S, o) {
 const yOver = (s, y0, y1) => s.y1 > y0 + EPS && s.y0 < y1 - EPS;
 
 // Nama bagian yang bertabrakan pada pose p, atau null bila bebas.
-export function findCollision(S, p, forkY) {
+export function findCollision(S, p, forkY, skipAgv = null) {
     const d = S.dim;
     const sh = agvShapes(S, p, forkY);
     if (!inBounds(S, sh.body.o)) return tr('col.bodyWall');
@@ -58,10 +58,15 @@ export function findCollision(S, p, forkY) {
     for (const c of sh.carried) if (!inBounds(S, c.o)) return tr('col.loadWall');
     // Rintangan statis: pile charger & tiang rak (dari lantai), beam rak (y0..h)
     for (const ob of S.obstacles || []) {
-        const y0 = ob.y0 || 0, k = ob.kind === 'charger' ? 'Charger' : 'Rack';
+        const y0 = ob.y0 || 0, k = ob.kind === 'charger' ? 'Charger' : ob.kind === 'nogo' ? 'NoGo' : 'Rack';
         if (yOver(sh.body, y0, ob.h) && obbOverlap(sh.body.o, ob.o)) return tr(`col.body${k}`);
         for (const t of sh.tines) if (yOver(t, y0, ob.h) && obbOverlap(t.o, ob.o)) return tr(`col.fork${k}`);
         for (const c of sh.carried) if (yOver(c, y0, ob.h) && obbOverlap(c.o, ob.o)) return tr(`col.load${k}`);
+    }
+    // AGV lain di armada (bentuk dihitung sekali per langkah, lihat fleet.otherShapes)
+    for (const q of S.others || []) {
+        if (q.unit.id === skipAgv) continue;
+        for (const part of [sh.body, ...sh.tines, ...sh.carried]) if (yOver(part, q.y0, q.y1) && obbOverlap(part.o, q.o)) { S.hitAgv = q.unit.id; return tr('col.agv', { n: q.unit.id }); }
     }
     for (const L of S.loads) {
         if (L.carried) continue;
@@ -212,9 +217,21 @@ function stepDrive(S, keys, dt) {
     const nax = ax + Math.cos(a.yaw) * v * dt, naz = az - Math.sin(a.yaw) * v * dt;
     const p = { x: nax - d.axleX * Math.cos(ny), z: naz + d.axleX * Math.sin(ny), yaw: ny };
 
-    const hit = findCollision(S, p, a.forkY);
+    S.hitAgv = null;
+    let hit = findCollision(S, p, a.forkY);
+    if (hit && S.hitAgv) {
+        // Menempel AGV lain: gerakan yang jelas menjauh (pusat makin jauh) tetap boleh, supaya kontak tidak
+        // mengunci keduanya. Penetrasi sesaat dari ayunan buritan diabaikan.
+        const id = S.hitAgv, u = S.fleet.find((x) => x.id === id);
+        const gain = Math.hypot(p.x - u.agv.x, p.z - u.agv.z) - Math.hypot(a.x - u.agv.x, a.z - u.agv.z);
+        if (gain > 0.5 * Math.abs(v) * dt) {
+            S.hitAgv = null;
+            hit = findCollision(S, p, a.forkY, id);   // cek ulang tanpa AGV itu (pallet/dinding tetap berlaku)
+        }
+    }
     if (hit) {
-        if (Math.abs(v) > 0.3) S.notify(tr('ph.collision', { what: hit }));
+        // AGV lain: berhenti seperti scanner keselamatan (bukan tabrakan, tanpa notifikasi)
+        if (Math.abs(v) > 0.3 && !S.hitAgv) S.notify(tr('ph.collision', { what: hit }));
         a.v = 0;
         S.blockedT = 0.3; S.blockedBy = hit;
         return;

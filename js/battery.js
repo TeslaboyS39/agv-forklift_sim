@@ -10,6 +10,7 @@
 // Perlindungan BMS: di bawah LIMP_SOC kecepatan & angkat dibatasi, di 0% AGV tidak bisa berjalan/mengangkat.
 import { G } from './constants.js';
 import { angleDiffMod } from './geometry.js';
+import { chargerTaken } from './fleet.js';
 
 export const AUX_W = 250;              // W, beban listrik konstan
 export const CRR = 0.015;              // koefisien hambatan gulir (roda poliuretan di beton)
@@ -95,6 +96,7 @@ export function batteryEta(B) {
 export function nearestCharger(S) {
     let best = null, bd = Infinity;
     for (const c of S.chargers || []) {
+        if (chargerTaken(S, c)) continue;   // dipakai / dituju AGV lain
         const dd = Math.hypot(c.park.x - S.agv.x, c.park.z - S.agv.z);
         if (dd < bd) { bd = dd; best = c; }
     }

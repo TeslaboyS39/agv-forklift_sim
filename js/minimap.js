@@ -14,6 +14,23 @@ let view = null;                              // { scale, ox, oy, w, h, dpr }
 let hover = null;
 
 // Rak tampak atas: garis beam (biru) sepanjang tiap bay + titik tiang. rect(x0,z0,x1,z1) -> [px,py,w,h].
+// Area no-go: merah transparan bergaris.
+export function drawNoGo(g, lay, rect) {
+    for (const r of lay.noGo || []) {
+        const [x, y, w, h] = rect(r.x0, r.z0, r.x1, r.z1);
+        g.save();
+        g.fillStyle = 'rgba(240, 82, 75, 0.18)';
+        g.fillRect(x, y, w, h);
+        g.beginPath(); g.rect(x, y, w, h); g.clip();
+        g.strokeStyle = 'rgba(240, 82, 75, 0.6)';
+        g.lineWidth = 1;
+        for (let k = -h; k < w; k += 6) { g.beginPath(); g.moveTo(x + k, y + h); g.lineTo(x + k + h, y); g.stroke(); }
+        g.restore();
+        g.strokeStyle = '#f0524b';
+        g.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
+    }
+}
+
 export function drawRackFrames(g, lay, d, rect) {
     const R = lay.rack;
     if (!R || !R.rows) return;
@@ -79,6 +96,7 @@ export function setupMinimap(S) {
     g.fillRect(...rect(-d.AL / 2, -d.AW / 2, d.AL / 2, d.AW / 2));
     g.fillStyle = '#1d2126';
     for (const a of lay.aisles) g.fillRect(...rect(a.x0, a.z0, a.x1, a.z1));
+    drawNoGo(g, lay, rect);
     g.strokeStyle = '#f2b01e';
     g.lineWidth = 1.5;
     g.strokeRect(...rect(-d.AL / 2, -d.AW / 2, d.AL / 2, d.AW / 2));
@@ -194,8 +212,13 @@ export function drawMinimap(S) {
         }
     }
 
-    // AGV: bodi + garpu, dengan muatan bila membawa
-    const a = S.agv;
+    // AGV: bodi + garpu, dengan muatan bila membawa (semua AGV armada; yang terpilih bergaris putih)
+    const list = S.fleet || [{ id: 1, agv: S.agv, carried: S.carried }];
+    for (const u of list) drawAgv(S, ctx, d, u, list.length > 1, u === S.unit);
+}
+
+function drawAgv(S, ctx, d, u, numbered, selected) {
+    const a = u.agv;
     const poly = (pts, fill, stroke) => {
         ctx.beginPath();
         pts.forEach(([lx, lz], i) => {
@@ -208,7 +231,7 @@ export function drawMinimap(S) {
         if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = 1; ctx.stroke(); }
     };
     const front = d.L / 2 + MAST_T;
-    if (S.carried.length) {
+    if (u.carried.length) {
         const cx = front + d.pd / 2;
         poly([[cx - d.pd / 2, -d.pw / 2], [cx + d.pd / 2, -d.pw / 2], [cx + d.pd / 2, d.pw / 2], [cx - d.pd / 2, d.pw / 2]], 'rgba(184,146,92,0.9)', '#111');
     } else {
@@ -217,6 +240,14 @@ export function drawMinimap(S) {
             poly([[front, z - d.tineW / 2], [front + d.forkLen, z - d.tineW / 2], [front + d.forkLen, z + d.tineW / 2], [front, z + d.tineW / 2]], '#c9d1d9');
         }
     }
-    poly([[-d.L / 2, -d.W / 2], [front, -d.W / 2], [front, d.W / 2], [-d.L / 2, d.W / 2]], '#f2b01e', '#111');
+    poly([[-d.L / 2, -d.W / 2], [front, -d.W / 2], [front, d.W / 2], [-d.L / 2, d.W / 2]], '#f2b01e', selected && numbered ? '#ffffff' : '#111');
     poly([[front - 0.1, 0], [front - d.L * 0.45, -d.W * 0.3], [front - d.L * 0.45, d.W * 0.3]], '#111');   // panah arah
+    if (numbered) {
+        const [px, py] = toPx(S, a.x, a.z);
+        ctx.fillStyle = '#fff';
+        ctx.font = '700 10px Consolas, monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(String(u.id), px, py);
+    }
 }

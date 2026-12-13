@@ -3,7 +3,7 @@ import { $ } from './utils.js';
 import { DT } from './constants.js';
 import { readConfig, validate } from './config.js';
 import { renderer, scene, camera } from './graphics.js';
-import { buildWorld, spawnLoad, removeLoad, openDoor, animateDoors, syncWork } from './world.js';
+import { buildWorld, spawnLoad, removeLoad, openDoor, animateDoors, syncWork, restoreSnapshot } from './world.js';
 import { step, findCollision, agvShapes } from './physics.js';
 import { syncVisuals } from './view.js';
 import { updateHud, setInfo, warn, showNotice } from './hud.js';
@@ -17,11 +17,13 @@ import { initTaskUi, updateTaskUi, resetTaskUi } from './tasks-ui.js';
 import { resetPathView, updatePathView } from './path-view.js';
 import { initViewCube, updateViewCube, renderViewCube, showViewCube, refreshViewCubeLabels } from './viewcube.js';
 import { tr, initLangSwitch, onLangChange } from './i18n.js';
-import { initPreview, renderPreview, getChargers, getZones, getRackRows } from './preview.js';
+import { initPreview, renderPreview, getChargers, getZones, getRackRows, getRoads, getNoGo } from './preview.js';
 import { tickBattery } from './battery.js';
 import { initEnergyUi, resetEnergyUi, updateEnergyUi } from './energy-ui.js';
 import { tickShift } from './shift.js';
-import { initShiftUi, updateShiftUi, openReport } from './shift-ui.js';
+import { forEachUnit, bindUnit, saveUnit, otherShapes } from './fleet.js';
+import { initShiftUi, updateShiftUi, openReport, applyShiftCfg } from './shift-ui.js';
+import { initScenario } from './scenario.js';
 
 let S = null;   // state simulasi aktif
 let simSpeed = 1;       // pengali waktu simulasi (1x..200x)
@@ -58,6 +60,7 @@ function setSimPaused(p) {
         : '<svg viewBox="0 0 24 24"><path d="M7 5h4v14H7zM13 5h4v14h-4z" class="fill"/></svg>';
     $('btnPause').title = tr(p ? 'sim.play' : 'sim.pause');
     updateStatusBar();
+    if (S) updateShiftUi(S);
 }
 function updateStatusBar() {
     $('sbSpeed').textContent = simPaused ? tr('sim.paused') : tr('sim.speedLabel', { v: simSpeed });
@@ -79,6 +82,8 @@ function startSimulation(e) {
     cfg.chargers = getChargers();
     cfg.zones = getZones();
     cfg.rackRows = getRackRows();
+    cfg.roads = getRoads();
+    cfg.noGo = getNoGo();
     const { errors, warnings, layout } = validate(cfg);
     if (errors.length) {
         $('formMsg').innerHTML = errors.map((x) => `<div class="err">&#10007; ${x}</div>`).join('');
@@ -86,7 +91,7 @@ function startSimulation(e) {
     }
     $('formMsg').innerHTML = '';
     S = buildWorld(cfg, layout);
-    S.auto = createAuto();
+    newAutos();
     // Saat shift berjalan, notifikasi info (tugas selesai, ambil/letakkan) disembunyikan agar tidak membanjiri layar
     S.notify = (msg, kind) => { S.lastNotice = msg; if (!(kind === 'info' && S.shift && S.shift.running)) warn(msg, kind); };
     S.spawnLoad = (slot, bottom, mass, sup) => spawnLoad(S, slot, bottom, mass, sup);
@@ -104,6 +109,7 @@ function startSimulation(e) {
     resetEnergyUi(S);
     updateEnergyUi(S);
     updateShiftUi(S);
+    updateFleetBar();
     updateStatusBar();
     showSetup(false);
     showNotice(warnings);
@@ -175,18 +181,75 @@ initShiftUi({
     getSim: () => S,
     onStart: () => { updateTaskUi(S); if (simSpeed < 20) setSimSpeed(20); warn(tr('sh.started'), 'info'); },
     onChange: () => updateTaskUi(S),
+    togglePause: () => setSimPaused(!simPaused),
+    isPaused: () => simPaused,
+    onReset: (snap) => {
+        restoreSnapshot(S, snap);
+        newAutos();
+        syncVisuals(S, 0);
+        resetPathView();
+        selectSlot(S, null);
+        resetTaskUi();
+        updateTaskUi(S);
+        updateEnergyUi(S);
+        setSimPaused(false);
+        warn(tr('sh.resetDone'), 'info');
+    },
+});
+initScenario({
+    notify: (m) => { $('formMsg').innerHTML = `<div class="ok">&#10003; ${m}</div>`; },
+    onShiftLoaded: (c) => applyShiftCfg(c),
 });
 setSimSpeed(1);
 setSimPaused(false);
 initMinimap({ getSim: () => S, onSelect: (slot) => selectSlot(S, slot) });
 initSelection({ getSim: () => S, onSelect: (slot) => selectSlot(S, slot) });
 
-// Satu langkah tetap: autopilot (bila aktif) lalu fisika.
+// Autopilot baru untuk tiap AGV, dengan satu antrian tugas bersama.
+function newAutos() {
+    const shared = { queue: [], seq: 0 };
+    forEachUnit(S, (u) => { S.auto = createAuto(shared); if (u) u.auto = S.auto; });
+}
+
+// Pilih AGV yang ditampilkan di HUD / panel energi / kamera dan dikemudikan keyboard.
+function selectUnit(i) {
+    if (!S || !S.fleet || !S.fleet[i] || i === S.sel) return;
+    saveUnit(S, S.unit);
+    S.sel = i;
+    bindUnit(S, S.fleet[i]);
+    resetPathView();
+    clearKeys();
+    resetCamera(S);
+    updateHud(S, keys); updateTaskUi(S); updateEnergyUi(S); updateFleetBar();
+}
+
+// Chip armada di bar atas: nomor, status, SOC; klik = pilih AGV.
+function updateFleetBar() {
+    const el = $('fleetBar');
+    if (!S || !S.fleet || S.fleet.length < 2) { el.innerHTML = ''; el.style.display = 'none'; return; }
+    el.style.display = '';
+    el.innerHTML = S.fleet.map((u, i) => {
+        const A = u.auto, st = A.charge ? 'chg' : A.job && A.running ? 'run' : A.job ? 'hold' : 'idle';
+        const soc = u.batt ? Math.round(u.batt.soc) : 100;
+        return `<button type="button" data-u="${i}" class="${i === S.sel ? 'on' : ''} ${st}" title="${tr('fleet.tip', { n: u.id, st: tr(`fleet.${st}`), soc })}"><b>${u.id}</b><i style="width:${soc}%"></i></button>`;
+    }).join('');
+}
+$('fleetBar').addEventListener('click', (e) => { const b = e.target.closest('button[data-u]'); if (b) selectUnit(+b.dataset.u); });
+
+// Satu langkah tetap untuk tiap AGV: autopilot (bila aktif), fisika, baterai. Keyboard hanya untuk AGV terpilih.
+const NO_KEYS = {};
 function simStep(dt) {
     tickShift(S, dt);
-    tickAuto(S, dt);
-    step(S, keys, dt);
-    tickBattery(S, dt);
+    const t0 = S.time;
+    forEachUnit(S, (u) => {
+        S.others = u ? otherShapes(S, u) : [];
+        S.time = t0;
+        tickAuto(S, dt);
+        step(S, !u || u === S.fleet[S.sel] ? keys : NO_KEYS, dt);
+        tickBattery(S, dt);
+    });
+    S.time = t0 + dt;
+    S.others = S.fleet && S.fleet.length > 1 ? otherShapes(S, S.unit) : [];
 }
 
 // Loop utama: fisika langkah tetap (DT), render dan HUD per frame.
@@ -205,13 +268,13 @@ function loop(now) {
         }
         drainEvents();
         if (S.shift && S.shift.finished && !S.shift.reported) { S.shift.reported = true; updateShiftUi(S); warn(tr('sh.done'), 'info'); openReport(); }
-        syncVisuals(S, dt);
+        forEachUnit(S, () => syncVisuals(S, dt / (S.fleet ? S.fleet.length : 1)));   // dt dibagi: animasi bersama (beacon) tidak makin cepat
         animateDoors(dt * Math.min(simSpeed, 4));
         if (S.shift) syncWork(S);
         animateSelection(dt);
         drawMinimap(S);
         updatePathView(S);
-        if (frame++ % 5 === 0) { updateHud(S, keys); updateSlotInfo(S); updateTaskUi(S); updateEnergyUi(S); updateShiftUi(S); updateStatusBar(); }
+        if (frame++ % 5 === 0) { updateHud(S, keys); updateSlotInfo(S); updateTaskUi(S); updateEnergyUi(S); updateShiftUi(S); updateStatusBar(); updateFleetBar(); }
     }
     updateViewCube(dt);
     updateCamera(S);
@@ -230,6 +293,7 @@ window.__agvSim = {
     pauseAuto: () => pauseAuto(S),
     requestCharge: () => requestCharge(S),
     tickShift: (dt) => tickShift(S, dt),
+    selectUnit: (i) => selectUnit(i),
     setSimSpeed: (v) => setSimSpeed(v),
     findCollision: (p, forkY) => findCollision(S, p, forkY),
     agvShapes: (p, forkY) => agvShapes(S, p, forkY),

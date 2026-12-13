@@ -2,6 +2,7 @@
 // serta tombol "Jadikan asal/tujuan" untuk slot yang dipilih di peta / scene.
 import { $, fmtDuration } from './utils.js';
 import { addTask, removeTask, clearFinished, startAuto, pauseAuto, cancelJob, phaseText } from './autopilot.js';
+import { forEachUnit } from './fleet.js';
 import { tr } from './i18n.js';
 import { stackAt, levelOf } from './address.js';
 
@@ -31,8 +32,13 @@ export function initTaskUi({ getSim, notify }) {
     $('btnAuto').addEventListener('click', () => {
         const S = getSim();
         if (!S) return;
-        if (S.auto.running) pauseAuto(S);
-        else if (!startAuto(S)) notify(tr('task.queueEmpty'));
+        // Armada: tombol ini menjalankan / menjeda semua AGV sekaligus
+        if (S.auto.running) forEachUnit(S, () => pauseAuto(S));
+        else {
+            let ok = false;
+            forEachUnit(S, () => { ok = startAuto(S) || ok; });
+            if (!ok) notify(tr('task.queueEmpty'));
+        }
         updateTaskUi(S);
     });
     $('btnCancelTask').addEventListener('click', () => {
@@ -95,14 +101,14 @@ function byMode(done) {
 export function updateTaskUi(S) {
     const A = S.auto, J = A.job;
     // Metrik tugas yang sedang berjalan diperbarui di tempat (lihat bawah), bukan lewat sig.
-    const sig = JSON.stringify(A.queue.map((t) => [t.id, t.label, t.status, t.msg, t.status === 'run' || metrics(t)]));
+    const sig = JSON.stringify(A.queue.map((t) => [t.id, t.label, t.agv, t.status, t.msg, t.status === 'run' || metrics(t)]));
     if (sig !== listSig) {
         listSig = sig;
         $('taskList').innerHTML = A.queue.length
             ? A.queue.map((t) => {
                 const cls = STATUS[t.status], txt = tr(`st.${t.status}`);
                 const m = t.status === 'run' ? '' : metrics(t);
-                return `<li class="task"><span class="tid">#${t.id}</span><span class="tl">${t.label}</span>`
+                return `<li class="task"><span class="tid">#${t.id}</span><span class="tl">${t.label}${t.agv && S.fleet && S.fleet.length > 1 ? ` <small class="agv-tag">AGV ${t.agv}</small>` : ''}</span>`
                     + `<span class="tag ${cls}">${txt}</span>`
                     + (t.status === 'run' || t.status === 'hold' ? '<span></span>' : `<button class="x" data-id="${t.id}" title="${tr('task.remove')}">&times;</button>`)
                     + (t.status === 'run' || m ? `<div class="tmeta" data-meta="${t.id}">${m || ''}</div>` : '')
@@ -134,7 +140,7 @@ export function updateTaskUi(S) {
         ? `<span class="${A.running ? 'run' : ''}">${A.running ? '&#9654;' : '&#10073;&#10073;'}</span> ${tr(`chg.${C.phase}`, { n: C.c.id })}`
           + (A.held ? ` &middot; ${tr('task.held', { label: A.held.task.label })}` : '')
         : J
-        ? `<span class="${A.running ? 'run' : ''}">${A.running ? '&#9654;' : '&#10073;&#10073;'}</span> ${phaseText(J.phase)}`
+        ? `<span class="${A.running ? 'run' : ''}">${A.running ? '&#9654;' : '&#10073;&#10073;'}</span> ${phaseText(A.evade ? 'go-evade' : J.phase)}`
           + `${J.sub === 'back' ? tr('task.realign') : ''} &middot; <b>${J.task.label}</b>`
         : '';
     const waiting = A.queue.some((t) => t.status === 'wait');

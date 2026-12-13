@@ -6,7 +6,8 @@ import { deriveDims } from './config.js';
 import { renderer, scene, sun } from './graphics.js';
 import { shadowAll, disposeGroup, makeConcreteTexture, makeHazardTexture } from './scene-utils.js';
 import { makeAgv } from './agv-model.js';
-import { settleLoad } from './physics.js';
+import { settleLoad, findCollision } from './physics.js';
+import { makeUnit, otherShapes, bindUnit, MAX_AGVS } from './fleet.js';
 import { chargerGeom, PILE } from './chargers.js';
 import { createBattery } from './battery.js';
 import { ZONE_COLOR, ZONE_PREFIX, dockDoors } from './zones.js';
@@ -42,6 +43,7 @@ export function buildWorld(cfg, layout) {
         buildCharger(g, i + 1);
     });
     buildRacks(S, layout);
+    buildNoGo(S, layout);
 
     // Isi awal gudang: slot storage terisi acak 1..maxLevels palet; inbound penuh 1 level (barang baru
     // datang), outbound & staging kosong
@@ -59,13 +61,57 @@ export function buildWorld(cfg, layout) {
     }
 
     // AGV mulai terparkir di charger pertama; tanpa charger: di jalan silang kiri, menghadap +Z
-    S.parts = makeAgv(d);
-    worldGroup.add(S.parts.group);
-    const home = S.chargers[0] ? S.chargers[0].park : { x: -d.AL / 2 + cfg.pathWidth / 2, z: -d.AW / 2 + d.L / 2 + 0.3, yaw: -Math.PI / 2 };
-    Object.assign(S.agv, { x: home.x, z: home.z, yaw: home.yaw });
-    S.batt = createBattery(cfg, S.agv.forkY);
-
+    // Armada: AGV ke-i mulai di charger ke-i; sisanya berjajar di jalan silang kiri/kanan (pose bebas tabrakan)
+    const n = Math.max(1, Math.min(MAX_AGVS, Math.round(cfg.agvCount) || 1));
+    S.fleet = [];
+    for (let i = 0; i < n; i++) {
+        if (i) Object.assign(S, { agv: { x: 0, z: 0, yaw: 0, v: 0, steer: 0, forkY: 0, spin: 0 }, carried: [], forkTarget: null, ctrl: null, stab: 0, limited: false, safetyT: 0, blockedT: 0, blockedBy: '', loadMass: 0, loadLC: 0 });
+        S.parts = makeAgv(d);
+        if (n > 1) S.parts.group.add(numberPlate(i + 1, d));
+        worldGroup.add(S.parts.group);
+        const u = makeUnit(S, i + 1);
+        S.others = otherShapes(S, u);
+        const pose = startPose(S, cfg, d, i);
+        Object.assign(S.agv, pose);
+        S.batt = createBattery(cfg, S.agv.forkY);
+        u.batt = S.batt;
+        S.fleet.push(u);
+    }
+    S.others = [];
+    S.sel = 0;
+    bindUnit(S, S.fleet[0]);
     return S;
+}
+
+// Pose awal AGV ke-i: parkir charger ke-i, atau slot bebas di jalan silang ujung (maju per 0.3 m).
+function startPose(S, cfg, d, i) {
+    if (S.chargers[i]) return { ...S.chargers[i].park };
+    for (const x of [-d.AL / 2 + cfg.pathWidth / 2, d.AL / 2 - cfg.pathWidth / 2]) {
+        for (let z = -d.AW / 2 + d.L; z < d.AW / 2 - d.L / 2; z += 0.3) {
+            const p = { x: x - (d.L / 2 - d.axleX) * 0, z, yaw: -Math.PI / 2 };
+            if (!findCollision(S, p, 0)) return p;
+        }
+    }
+    return { x: -d.AL / 2 + cfg.pathWidth / 2, z: 0, yaw: -Math.PI / 2 };
+}
+
+// Pelat nomor AGV di atas mast (multi-AGV).
+function numberPlate(n, d) {
+    const c = document.createElement('canvas');
+    c.width = c.height = 64;
+    const g = c.getContext('2d');
+    g.fillStyle = '#14171b';
+    g.beginPath(); g.arc(32, 32, 30, 0, Math.PI * 2); g.fill();
+    g.strokeStyle = '#f2b01e'; g.lineWidth = 4; g.stroke();
+    g.fillStyle = '#f2b01e';
+    g.font = 'bold 38px Consolas, monospace';
+    g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillText(String(n), 32, 34);
+    const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), depthTest: false }));
+    sp.scale.set(0.55, 0.55, 1);
+    sp.position.set(0, d.mastH + 0.45, 0);
+    sp.renderOrder = 10;
+    return sp;
 }
 
 function buildEnvironment(d, layout) {
@@ -241,11 +287,89 @@ function makeLoadAssets(d) {
     };
 }
 
+// Area no-go (area kerja manusia): lantai bergaris merah + pagar rendah kuning. Seluruh persegi menjadi
+// rintangan fisik (kind 'nogo'), sehingga planner menghindarinya dan AGV manual pun tertahan.
+const FENCE_H = 1.1;
+function buildNoGo(S, layout) {
+    if (!layout.noGo.length) return;
+    const c = document.createElement('canvas');
+    c.width = c.height = 64;
+    const g = c.getContext('2d');
+    g.fillStyle = 'rgba(240,82,75,0.18)';
+    g.fillRect(0, 0, 64, 64);
+    g.strokeStyle = 'rgba(240,82,75,0.75)';
+    g.lineWidth = 6;
+    for (let x = -64; x < 128; x += 22) { g.beginPath(); g.moveTo(x, 64); g.lineTo(x + 64, 0); g.stroke(); }
+    const tex = new THREE.CanvasTexture(c);
+    tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+    const postMat = new THREE.MeshStandardMaterial({ color: 0xf2b01e, roughness: 0.5 });
+    const railMat = new THREE.MeshStandardMaterial({ color: 0xf2b01e, roughness: 0.5 });
+    for (const r of layout.noGo) {
+        const w = r.x1 - r.x0, h = r.z1 - r.z0, cx = (r.x0 + r.x1) / 2, cz = (r.z0 + r.z1) / 2;
+        const t = tex.clone();
+        t.needsUpdate = true;
+        t.repeat.set(w / 1.2, h / 1.2);
+        const floor = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshStandardMaterial({ map: t, transparent: true, roughness: 0.9 }));
+        floor.rotation.x = -Math.PI / 2;
+        floor.position.set(cx, 0.007, cz);
+        worldGroup.add(floor);
+        const grp = new THREE.Group();
+        const edges = [[r.x0, r.z0, r.x1, r.z0], [r.x1, r.z0, r.x1, r.z1], [r.x1, r.z1, r.x0, r.z1], [r.x0, r.z1, r.x0, r.z0]];
+        for (const [ax, az, bx, bz] of edges) {
+            const len = Math.hypot(bx - ax, bz - az), n = Math.max(1, Math.round(len / 1.5));
+            for (let k = 0; k < n; k++) {
+                const p = new THREE.Mesh(new THREE.BoxGeometry(0.06, FENCE_H, 0.06), postMat);
+                p.position.set(ax + (bx - ax) * k / n, FENCE_H / 2, az + (bz - az) * k / n);
+                grp.add(p);
+            }
+            for (const y of [0.5, FENCE_H - 0.03]) {
+                const rail = new THREE.Mesh(new THREE.BoxGeometry(len, 0.05, 0.04), railMat);
+                rail.position.set((ax + bx) / 2, y, (az + bz) / 2);
+                rail.rotation.y = -Math.atan2(bz - az, bx - ax);
+                grp.add(rail);
+            }
+        }
+        shadowAll(grp);
+        worldGroup.add(grp);
+        S.obstacles.push({ o: obb(cx, cz, w / 2, h / 2, 0), h: FENCE_H, kind: 'nogo' });
+    }
+}
+
 // Simulasi shift: palet baru dari truk inbound (mesh dibuat seperti isi awal), lalu massanya diatur.
 export function spawnLoad(S, slot, bottom, mass, supportedBy = null) {
     const L = addLoad(S, slot.x, slot.z, Math.PI / 2, bottom, supportedBy);
     L.mass = mass;
     return L;
+}
+
+// Reset simulasi shift: kembalikan palet, pose AGV dan baterai ke snapshot (shift.takeSnapshot).
+export function restoreSnapshot(S, snap) {
+    for (const L of S.loads) if (L.mesh) worldGroup.remove(L.mesh);
+    S.loads = [];
+    S.carried = [];
+    S.loadMass = 0;
+    S.loadLC = 0;
+    const byIdx = new Map();
+    for (const q of [...snap.loads].sort((a, b) => a.bottom - b.bottom)) {
+        const L = addLoad(S, q.x, q.z, q.yaw, q.bottom, q.sup === null ? null : byIdx.get(q.sup) || null);
+        L.mass = q.mass;
+        byIdx.set(q.i, L);
+    }
+    if (S.fleet && snap.units && snap.units.length === S.fleet.length) {
+        S.fleet.forEach((u, i) => {
+            Object.assign(u.agv, snap.units[i].agv, { v: 0, steer: 0 });
+            Object.assign(u, { batt: { ...snap.units[i].batt }, carried: [], loadMass: 0, loadLC: 0, ctrl: null, forkTarget: null, blockedT: 0, blockedBy: '' });
+        });
+        bindUnit(S, S.fleet[S.sel] || S.fleet[0]);
+    } else {
+        Object.assign(S.agv, snap.agv, { v: 0, steer: 0 });
+        S.batt = { ...snap.batt };
+    }
+    S.time = snap.time;
+    S.events = [];
+    S.ctrl = null;
+    S.forkTarget = null;
+    for (const dr of doors) { dr.hold = 0; dr.open = 0; dr.curtain.scale.y = 1; dr.curtain.position.y = 0; }
 }
 
 // Palet diangkut truk outbound: hapus dari scene dan state.

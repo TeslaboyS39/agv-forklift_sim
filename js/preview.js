@@ -10,7 +10,8 @@ import { drawCharger } from './minimap.js';
 import { tr } from './i18n.js';
 import { ZONE_TYPES, ZONE_COLOR, pruneZones, dockDoors } from './zones.js';
 import { slotAt } from './address.js';
-import { drawRackFrames } from './minimap.js';
+import { drawRackFrames, drawNoGo } from './minimap.js';
+import { computeLayout, cutColumns, fullRoad } from './layout.js';
 
 const W = 340, PAD = 12;
 const OK = '#3fb950', BAD = '#f0524b';
@@ -19,6 +20,10 @@ let chargers = defaultChargers();
 let zones = null;          // { kode sel Baris-Bay: 'in' | 'out' | 'stg' }; null = isi bawaan saat render pertama
 let tool = 'charger';      // alat aktif: 'charger' | 'in' | 'out' | 'stg' | 'storage'
 let rackRows = new Set();  // label baris rak (format hybrid)
+let roads = [];            // jalan silang tambahan { c0, c1, r0, r1 } (island), lihat layout.js
+let noGo = [];             // area no-go { x0, z0, x1, z1 } (m)
+let dragRect = null;       // persegi yang sedang ditarik (alat jalan / no-go) { x0, z0, x1, z1, px, pz }
+const undoStack = [];      // riwayat keadaan preview untuk Undo (maks. 50)
 let painting = null;       // tipe yang sedang dicat saat drag (null = tidak sedang drag)
 let canvas, ctx, view = null, ghost = null, last = null, hoverSlot = null;   // last = { d, layout } hasil render terakhir
 
@@ -39,6 +44,47 @@ function defaultZones(layout) {
     return z;
 }
 export const getRackRows = () => [...rackRows];
+export const getRoads = () => roads.map((r) => ({ ...r }));
+
+// Keadaan preview lengkap (untuk undo dan ekspor/impor skenario).
+export function getPreviewState() {
+    return JSON.parse(JSON.stringify({ chargers, zones: zones || {}, rackRows: [...rackRows], roads, noGo }));
+}
+export function setPreviewState(st, record = true) {
+    if (record) pushUndo();
+    chargers = st.chargers || defaultChargers();
+    zones = st.zones || null;
+    rackRows = new Set(st.rackRows || []);
+    roads = st.roads || [];
+    noGo = st.noGo || [];
+    renderPreview();
+}
+function pushUndo() {
+    undoStack.push(JSON.stringify(getPreviewState()));
+    if (undoStack.length > 50) undoStack.shift();
+    const b = $('btnUndoLayout');
+    if (b) b.disabled = false;
+}
+function undo() {
+    const s = undoStack.pop();
+    if (s) setPreviewState(JSON.parse(s), false);
+    $('btnUndoLayout').disabled = !undoStack.length;
+}
+export const getNoGo = () => noGo.map((r) => ({ ...r }));
+const snap = (v) => Math.round(v * 2) / 2;   // grid 0.5 m untuk area no-go
+
+// Kolom bay & baris yang tersentuh persegi dunia (alat jalan): { c0, c1, r0, r1 } atau null.
+function gridRange(r) {
+    if (!last) return null;
+    const L = last.layout, d = last.d;
+    const xa = Math.min(r.x0, r.x1), xb = Math.max(r.x0, r.x1), za = Math.min(r.z0, r.z1), zb = Math.max(r.z0, r.z1);
+    const cols = [], rs = [];
+    for (let i = 0; i < L.nx; i++) { const x = L.sx + i * L.pitch; if (x + d.pw / 2 >= xa && x - d.pw / 2 <= xb) cols.push(i); }
+    L.rows.forEach((row, ri) => { if (row.z + d.pd / 2 >= za && row.z - d.pd / 2 <= zb) rs.push(ri); });
+    if (!cols.length || !rs.length) return null;
+    return { c0: cols[0], c1: cols[cols.length - 1], r0: rs[0], r1: rs[rs.length - 1] };
+}
+const inRect = (x, z, a) => x >= a.x0 && x <= a.x1 && z >= a.z0 && z <= a.z1;
 
 // Slot (layout preview terakhir) di bawah titik dunia p.
 function slotUnder(p) {
@@ -65,20 +111,59 @@ export function initPreview() {
     // Alat zona: klik / drag di atas slot untuk mengecat
     canvas.addEventListener('mousedown', (e) => {
         if (tool === 'charger') return;
+        const p0 = worldAt(e);
+        if (tool === 'aisle' || tool === 'nogo') {   // tarik persegi = jalan / area no-go baru; klik = hapus
+            if (!p0) return;
+            dragRect = { x0: snap(p0[0]), z0: snap(p0[1]), x1: snap(p0[0]), z1: snap(p0[1]), px: p0[0], pz: p0[1], raw: [p0[0], p0[1], p0[0], p0[1]] };
+            return;
+        }
         if (tool === 'rack') {   // klik slot = baris itu menjadi / batal rak
             const s = slotUnder(worldAt(e));
             if (!s) return;
             const lab = last.layout.rows[s.row].label;
+            pushUndo();
             if (rackRows.has(lab)) rackRows.delete(lab); else rackRows.add(lab);
             renderPreview();
             return;
         }
+        const s0 = slotUnder(p0);
+        if (!s0) return;
+        pushUndo();   // satu langkah undo untuk seluruh sapuan drag
         painting = tool;
-        if (paint(slotUnder(worldAt(e)), painting)) renderPreview();
+        if (paint(s0, painting)) renderPreview();
     });
-    window.addEventListener('mouseup', () => { painting = null; });
+    window.addEventListener('mouseup', () => {
+        painting = null;
+        if (!dragRect) return;
+        const r = dragRect;
+        dragRect = null;
+        const click = Math.hypot(r.raw[2] - r.raw[0], r.raw[3] - r.raw[1]) < 0.4;
+        if (tool === 'aisle') {
+            if (click) {   // klik jalan yang ada = hapus
+                const a = last && last.layout.aisles.find((q) => q.road && inRect(r.px, r.pz, q));
+                if (a) { pushUndo(); roads = roads.filter((q) => !(q.c0 === a.road.c0 && q.r0 === a.road.r0 && q.c1 === a.road.c1 && q.r1 === a.road.r1)); }
+            } else {
+                const g = gridRange({ x0: r.raw[0], z0: r.raw[1], x1: r.raw[2], z1: r.raw[3] });
+                if (g) { pushUndo(); roads.push(g); } else flash(tr('tool.aisleBad'));
+            }
+        } else if (click) {
+            const k = noGo.findIndex((q) => inRect(r.px, r.pz, q));
+            if (k >= 0) { pushUndo(); noGo.splice(k, 1); }
+        } else if (Math.abs(r.x1 - r.x0) >= 0.5 && Math.abs(r.z1 - r.z0) >= 0.5) {
+            pushUndo();
+            noGo.push({ x0: Math.min(r.x0, r.x1), z0: Math.min(r.z0, r.z1), x1: Math.max(r.x0, r.x1), z1: Math.max(r.z0, r.z1) });
+        }
+        renderPreview();
+    });
     canvas.addEventListener('mousemove', (e) => {
         const p = worldAt(e);
+        if (tool === 'aisle' || tool === 'nogo') {
+            ghost = null; hoverSlot = null;
+            if (dragRect && p) { dragRect.x1 = snap(p[0]); dragRect.z1 = snap(p[1]); dragRect.raw[2] = p[0]; dragRect.raw[3] = p[1]; }
+            canvas.style.cursor = p ? 'crosshair' : 'default';
+            renderPreview();
+            return;
+        }
         if (tool !== 'charger') {
             ghost = null;
             hoverSlot = slotUnder(p);
@@ -92,17 +177,26 @@ export function initPreview() {
         renderPreview();
     });
     canvas.addEventListener('mouseleave', () => { ghost = null; hoverSlot = null; renderPreview(); });
+    $('btnRandomLayout').addEventListener('click', () => { pushUndo(); randomLayout(); });
+    $('btnClearLayout').addEventListener('click', () => { if (!roads.length && !noGo.length) return; pushUndo(); roads = []; noGo = []; renderPreview(); });
+    $('btnUndoLayout').addEventListener('click', undo);
+    $('btnUndoLayout').disabled = true;
+    // Ctrl+Z saat form setup terbuka (bukan saat mengetik di input)
+    window.addEventListener('keydown', (e) => {
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && $('setup').style.display !== 'none' && !/INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName)) { e.preventDefault(); undo(); }
+    });
     canvas.addEventListener('click', (e) => {
         const p = worldAt(e);
         if (!p || tool !== 'charger') return;
         const hit = hitCharger(p);
-        if (hit >= 0) chargers.splice(hit, 1);
+        if (hit >= 0) { pushUndo(); chargers.splice(hit, 1); }
         else {
             const c = snapGhost(p);
             if (!c) return;
             if (chargers.length >= MAX_CHARGERS) { flash(tr('ch.max', { max: MAX_CHARGERS })); return; }
             const prob = chargerProblem(c, last.d, last.layout, [...chargers, c]);
-            if (prob) { flash(tr(prob === 'overlap' ? 'ch.badOverlap' : 'ch.badAisle')); return; }
+            if (prob) { flash(tr(prob === 'overlap' ? 'ch.badOverlap' : prob === 'nogo' ? 'ch.badNoGo' : 'ch.badAisle')); return; }
+            pushUndo();
             chargers.push(c);
         }
         ghost = null;
@@ -110,7 +204,7 @@ export function initPreview() {
     });
     $('chargerList').addEventListener('click', (e) => {
         const b = e.target.closest('button[data-i]');
-        if (b) { chargers.splice(+b.dataset.i, 1); renderPreview(); }
+        if (b) { pushUndo(); chargers.splice(+b.dataset.i, 1); renderPreview(); }
     });
     renderPreview();
 }
@@ -152,6 +246,8 @@ export function renderPreview() {
     cfg.chargers = chargers;
     cfg.zones = zones || {};
     cfg.rackRows = [...rackRows];
+    cfg.roads = roads;
+    cfg.noGo = noGo;
     let { errors = [], warnings = [], layout } = validate(cfg);
     if (!zones && layout && layout.slots.length) {
         zones = defaultZones(layout);
@@ -185,6 +281,7 @@ export function renderPreview() {
     }
     const d = deriveDims(cfg);
     zones = pruneZones(zones || {}, layout);   // sel yang hilang setelah parameter diubah
+    roads = layout.roads.map((r) => ({ ...r }));   // dijepit ke grid; yang tidak valid lagi dibuang
     last = { d, layout };
     // Alat "baris rak" hanya untuk format hybrid
     if (cfg.storageFormat !== 'hybrid' && tool === 'rack') tool = 'charger';
@@ -214,6 +311,27 @@ export function renderPreview() {
         ctx.strokeRect(...r);
     }
     drawRackFrames(ctx, layout, d, rect);
+    drawNoGo(ctx, layout, rect);
+    if (dragRect) {
+        ctx.setLineDash([4, 3]);
+        ctx.lineWidth = 1.5;
+        if (tool === 'aisle') {   // pratinjau jalan: kolom/baris yang akan dihapus (dilebarkan ke lebar jalan)
+            const g = gridRange({ x0: dragRect.raw[0], z0: dragRect.raw[1], x1: dragRect.raw[2], z1: dragRect.raw[3] });
+            if (g) {
+                if (g.c1 - g.c0 + 1 < layout.cutW) g.c1 = Math.min(layout.nx - 1, g.c0 + layout.cutW - 1);
+                ctx.strokeStyle = '#58a6ff';
+                ctx.fillStyle = 'rgba(88, 166, 255, 0.18)';
+                const rr = rect(layout.sx + g.c0 * layout.pitch - d.pw / 2, layout.rows[g.r0].z - d.pd / 2, layout.sx + g.c1 * layout.pitch + d.pw / 2, layout.rows[g.r1].z + d.pd / 2);
+                ctx.fillRect(...rr);
+                ctx.strokeRect(...rr);
+            }
+        } else {
+            ctx.strokeStyle = '#f0524b';
+            ctx.strokeRect(...rect(Math.min(dragRect.x0, dragRect.x1), Math.min(dragRect.z0, dragRect.z1), Math.max(dragRect.x0, dragRect.x1), Math.max(dragRect.z0, dragRect.z1)));
+        }
+        ctx.setLineDash([]);
+        ctx.lineWidth = 1;
+    }
     if (hoverSlot && tool === 'rack') {
         const r = layout.rows[hoverSlot.row];
         ctx.strokeStyle = '#58a6ff';
@@ -278,6 +396,49 @@ export function renderPreview() {
     const zc = layout.zoneCount;
     $('zoneSummary').innerHTML = ZONE_TYPES.map((z) => `<span><i style="background:${ZONE_COLOR[z]}"></i>${tr(`tool.${z}`)} <b>${zc[z]}</b></span>`).join('')
         + `<span><i style="background:#f2b01e"></i>${tr('tool.storage')} <b>${layout.slots.length - zc.in - zc.out - zc.stg}</b></span>`;
+}
+
+// Acak bentuk layout: ukuran gudang, island (jalan silang tambahan), dan 0-2 area kerja manusia (no-go)
+// di ujung island. Diulang sampai valid; zona & charger kembali ke bawaan.
+function randomLayout() {
+    const rnd = (a, b, step = 1) => a + Math.floor(Math.random() * ((b - a) / step + 1)) * step;
+    for (let tries = 0; tries < 30; tries++) {
+        $('areaLength').value = rnd(24, 48, 2);
+        $('areaWidth').value = rnd(16, 30, 2);
+        const cfg = readConfig();
+        const m = cutColumns(cfg);
+        const L0 = computeLayout({ ...cfg, zones: {}, roads: [], noGo: [] });
+        if (L0.nx < 8 || L0.rows.length < 2) continue;
+        // island: panjang acak 6..14 kolom
+        const nc = [];
+        for (let k = rnd(6, 14); k + m <= L0.nx - 4; k += m + rnd(6, 14)) nc.push(k);
+        // sebagian jalan hanya memotong sebagian baris (island tidak seragam)
+        const nr = L0.rows.length;
+        const rd = nc.map((k) => {
+            const full = fullRoad(k, m, nr);
+            if (nr >= 4 && Math.random() < 0.4) { const half = 2 * Math.floor(nr / 4); return Math.random() < 0.5 ? { ...full, r1: half - 1 } : { ...full, r0: half }; }
+            return full;
+        });
+        const L1 = computeLayout({ ...cfg, zones: {}, roads: rd, noGo: [] });
+        // no-go: blok slot di ujung island, bukan di pasangan baris pertama (zona bawaan)
+        const ng = [];
+        const nNoGo = rnd(0, 2), pairs = [];
+        for (let r = 2; r + 1 < L1.rows.length; r += 2) pairs.push(r);
+        for (let n = 0; n < nNoGo && pairs.length; n++) {
+            const r = pairs.splice(Math.floor(Math.random() * pairs.length), 1)[0];
+            const ends = [0, ...nc.map((k) => k + m)], starts = ends[Math.floor(Math.random() * ends.length)];
+            const len = rnd(2, 4), i0 = starts, i1 = Math.min(L1.nx - 1, i0 + len - 1);
+            const za = L1.rows[r].z - cfg.paletteLength / 2, zb = L1.rows[r + 1].z + cfg.paletteLength / 2;
+            const xa = L1.sx + i0 * L1.pitch - cfg.paletteWidth / 2 - cfg.boxGap / 2, xb = L1.sx + i1 * L1.pitch + cfg.paletteWidth / 2 + cfg.boxGap / 2;
+            ng.push({ x0: xa, z0: za, x1: xb, z1: zb });
+        }
+        roads = rd; noGo = ng; zones = null; chargers = defaultChargers();
+        if (cfg.storageFormat === 'hybrid') rackRows = new Set(L1.rows.filter(() => Math.random() < 0.5).map((r) => r.label));
+        const full = { ...cfg, chargers, zones: {}, rackRows: [...rackRows], roads, noGo };
+        const v = validate(full);
+        if (!v.errors.length && v.layout.slots.length >= 24) break;
+    }
+    renderPreview();
 }
 
 function renderList(d, layout) {

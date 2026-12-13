@@ -11,6 +11,23 @@ Static HTML/CSS/JS (ES modules, Three.js). No build step and no backend. The UI 
 - **Warehouse layout from parameters.** Area size, aisle width, box gap, maximum stack height and initial fill percentage determine the pallet slots, the aisles, and the cross-aisles at both ends of the warehouse.
 - **Live layout preview** in the setup form: the 2D map is redrawn as you change parameters, with live errors and warnings and the AGV's start position.
 - **Charging stations.** Click near a wall next to an aisle in the preview to add a station (up to 8). Click a station to remove it. A station is a wall-mounted charging pile plus a parking bay where the AGV parks parallel to the wall (side charging contacts). If the clicked spot doesn't fit, the station slides to the nearest valid position along the wall. Stations that no longer fit after a parameter change turn red and block the start. The pile is a real obstacle for collision and route planning, and the AGV starts parked at station 1.
+- **Flexible layout** in the preview:
+  - The **Aisle** tool: drag over bays to turn them into a cross-aisle that splits rows into islands. It covers the bay columns and rows you touch, widened to at least one aisle width, so it can cut through all rows or only some of them. The other bay numbers stay the same. Click an aisle to remove it.
+  - The **No-go** tool: drag a rectangle for a people-only area (packing benches, walkways). In 3D it is a red hatched floor with a yellow fence. The fence is a physical obstacle, so the planner routes around it and manual driving is blocked too. Slots under it are removed. Click an area to remove it.
+  - **Random layout** draws a new warehouse size, island lengths (some aisles cut only half of the rows) and 0–2 no-go areas, and retries until the layout is valid. Zones and chargers go back to their defaults. **Clear** removes the extra aisles and no-go areas.
+  - **Undo** (or Ctrl+Z) reverts the last layout change: chargers, zones, rack rows, aisles, no-go areas, random layout and imports.
+  - A warning lists the slots whose access aisle is blocked by a no-go area.
+- **AGV fleet (1–6 AGVs).** Set *Number of AGVs* in the setup form. Each AGV needs its own charging station: it starts there and parks there when idle, so idle AGVs don't block aisles. While parked it also tops up its battery (opportunity charging); a parked AGV leaves as soon as work comes in and its SOC is at least 10 points above the charge threshold.
+  - All AGVs share one task queue: a free AGV takes the next waiting task, and the shift dispatcher hands work to every free AGV (highest SOC first). Slots used by an active task are reserved, so two AGVs never work on the same slot.
+  - **Route claims:** a new route may not cross another AGV's body, the rest of a moving AGV's route, or the back-out space of an AGV that is docking. If no such route exists, the AGV waits where it is and tries again every 4 s (up to about a minute).
+  - Bays next to a slot that an active task uses are also reserved, because a docking AGV blocks the front of the neighbouring bays.
+  - Other AGVs are physical obstacles. Each AGV has a safety field along the next stretch of its own route (stopping distance + 0.7 m) and stops when another AGV is in it.
+  - Traffic rules: when two AGVs wait for each other, the higher-numbered one gives way after 3 s by pulling aside to a free spot off the other's route, then replans its task. A one-sided wait (the AGV ahead is docking, for example) ends after 10 s with a detour that treats the other AGVs and their remaining routes as obstacles. If both still wait after 25 s, the lower number also gives way, so a deadlock cannot last.
+  - After a failure next to a slot, the AGV backs out straight before taking new work, and gets a 15 s cool-down.
+  - The chips in the top bar show every AGV with its number, status color and SOC bar. Click one to select it: the HUD, energy panel, camera, route display and keyboard driving follow the selected AGV. In 3D each AGV carries a number plate. The map shows all of them, with the selected one outlined in white.
+  - The shift report adds a per-AGV table (tasks, work / charge / idle share, distance), and the AGV-state chart shows the fleet average. The task list shows which AGV ran each task.
+  - A warning appears when there is less than 80 m² of floor per AGV.
+- **Export / import setup.** **Export setup** in the setup form saves every parameter, the whole layout and the shift settings to a JSON file. **Import setup** loads it back. Settings kept only in the browser are lost when its cache or site data is cleared, so keep an exported file for long-lived scenarios.
 - **Storage formats:** *ground stacking* (block stack), *selective pallet rack*, or *hybrid* (choose rack rows with the **Rack row** tool in the preview).
   - In a rack, level 1 is on the floor and every higher level sits on a pair of beams. The level pitch is load height + 12 cm beam + 15 cm clearance, so the maximum lift height grows accordingly.
   - Each level holds one pallet, and any level can be picked or filled independently.
@@ -37,12 +54,21 @@ Static HTML/CSS/JS (ES modules, Three.js). No build step and no backend. The UI 
   - **Outbound orders** arrive every *N* minutes for a set number of pallets. **Outbound trucks** come every *N* minutes, open the door and take every finished pallet from the outbound slots.
   - **Re-slotting** (clustering) moves one storage pallet to another location every *N* minutes, when the AGV has nothing else to do.
   - **Staging is a people area.** A pallet unloaded from inbound must be **unpacked**, and a picked order pallet must be **packed**, before the AGV may move it on. Each staging slot holds one pallet. A limited number of staging workers handle pallets in arrival order. A bar above the box shows progress (gray while waiting for a worker), and packed pallets get a transparent stretch wrap. Clicking the slot shows the work status.
+  - **Fast / medium / slow moving (ABC).** Every pallet has a class: A (20% of pallets, picked 8× as often), B (30%, 3×) or C (50%, 1×). Storage locations are ranked by distance to the nearest staging or outbound slot; the closest 20% are A locations, the next 30% B, the rest C. The *Putaway slotting* setting chooses where putaway goes:
+    - *ABC*: the pallet's own class of location, falling back to the nearest class. Re-slotting moves the most misplaced pallet, for example A stock sitting in a C location. The starting stock is already mostly in place (80%).
+    - *Nearest free slot*
+    - *Random slot*
+
+    In a 3-hour test, ABC cut the average pick-task distance from 42.8 m (random) to 35.0 m.
   - A ±% random variation is applied to every interval and work time.
   - The AGV is dispatched one task at a time across five flows: unload (IN→STG), putaway (STG→storage), pick (storage→STG), load (STG→OUT) and re-slotting (storage→storage). The work that has waited longest goes first, staging is cleared with priority, and battery charging still happens automatically.
   - A failed task is logged and the shift continues. A pallet left on the forks is put down by a recovery task.
+  - **Pause / Resume** freezes the shift (same as the top-bar pause). **Stop** ends it early. **Reset** puts pallets, the AGV and the battery back to the moment the shift started. The next start then uses the same random seed, so trucks, orders, ABC classes and work times follow the same pattern. Change a parameter, start again, and the report adds a **comparison with the previous run**: the main KPIs with deltas, and which shift parameters changed.
   - The panel shows live KPIs. At the end of the shift a **report** opens with:
     - KPI tiles: tasks/hour, AGV utilization, pallets in and shipped, orders ready, dock-to-stock and order-ready lead times (average and p90), distance, energy per task, failures, staging worker utilization and wait for a worker
     - charts: tasks per hour by flow, AGV working/charging/idle time per hour, battery SOC, pallets per zone, waiting work, and a traffic heatmap
+    - storage utilization over time, and a capacity table (pallets / positions for storage, IN, STG and OUT at the start and at the end, plus the share of stock in the wrong ABC location) to spot whether the parameters fill or drain the warehouse
+    - picks and average pick distance per ABC class
     - per-flow and lead-time tables
     - CSV export of the time series and the task log
 - **Simulation speed** 1×–200× and pause, for long shift simulations. If the PC cannot keep up, the simulation slows down instead of skipping physics steps.
@@ -121,6 +147,7 @@ There is no build step and nothing to install. An internet connection is needed 
 | AGV mass (unloaded) | 2800 kg | Determines how much a load slows acceleration and braking |
 | Lift capacity (rated) | 1500 kg | Valid at the rated load center |
 | Load center (rated) | 0.6 m | Distance from the fork face to the load's center of gravity at which the rated capacity applies |
+| Number of AGVs | 1 | 1–6. Needs at least as many charging stations. All AGVs share the AGV and battery parameters |
 | Pallet size (L × W) | 1.2 × 0.8 m | Forks enter along the long side |
 | Pallet type | 2-way (stringer) | 2-way: forks enter from the ends only. 4-way (block): forks can also enter from the sides |
 | Stringers / block rows | 3 | 3, 4 or 5. More stringers mean narrower openings; the fork spread follows the openings |
@@ -150,16 +177,19 @@ Shift simulation (Shift panel, saved in the browser):
 | Unpacking time per pallet | 6 min | Inbound pallet at staging, before putaway |
 | Packing time per pallet | 8 min | Order pallet at staging, before loading to outbound |
 | Staging workers | 2 | Pallets wait for a free worker; worker utilization is in the report |
+| Putaway slotting | ABC | ABC / Nearest free slot / Random slot |
 | Random variation | ±20 % | Applied to every interval |
 
 ## Limitations
 
 - Physics is a fixed-step (120 Hz) kinematic model, not a full physics engine. Pallets cannot fall or tip over, and unstable placements are rejected.
-- Automatic mode is for a single AGV, running tasks one after another. Routes are planned against stationary pallets (no moving obstacles), and pallets placed at an angle (> 4°) must be picked manually.
+- Each AGV runs its tasks one after another. Route claims are spatial, not time-based: a claimed route blocks its whole remaining length, so AGVs often wait for each other in shared aisles. Small dock zones limit how many AGVs can be useful: in the test layout (4 slots per zone) a 2nd AGV raised throughput by about 35 %, and a 3rd added nothing. Pallets placed at an angle (> 4°) must be picked manually.
+- All AGVs in a fleet are identical (same dimensions, speed, capacity and battery).
 - Route planning takes about 0.2–0.5 s per route; the AGV pauses briefly while planning.
 - The routing mode only affects automatic mode; manual driving is not restricted.
 - The battery model is an energy balance (no voltage sag, temperature or cell model). The charging trip uses the nearest station by straight-line distance, not by route length.
 - The view cube has no roll arrows, because the main camera always keeps the floor level.
+- With the same seed, arrivals and orders repeat exactly. The AGV's timing can still differ slightly between runs, because route planning is spread over frames.
 - The shift simulation models pallets only (no SKUs or order lines). Picking chooses a random stock pallet near the AGV, and trucks are instant: no truck dwell or dock scheduling. Staging workers are not animated: their work shows only as progress bars.
 - Racks are single-deep selective racks with a fixed beam profile and 3 pallets per bay; no drive-in, push-back or double-deep racks.
 
@@ -175,7 +205,9 @@ js/preview.js            Live 2D layout preview and charger placement in the set
 js/rack.js               Selective pallet racks: rack rows, level pitch, upright and beam positions (pure functions)
 js/zones.js              Operational zones: zone codes, automatic slot choice for zone tasks, dock door placement (pure functions)
 js/pallet.js             Pallet types: stringer/block layout, openings, automatic fork spread (pure functions)
+js/fleet.js              AGV fleet: per-AGV state swap, other-AGV shapes, safety field, give-way spots (pure functions)
 js/shift.js              Shift simulation: truck/order events, dispatcher over the five flows, statistics (pure functions)
+js/scenario.js           Export / import of the full setup as JSON
 js/shift-ui.js           Shift panel, live KPIs, report modal and CSV export
 js/charts.js             Small canvas charts for the report (stacked bars, lines, heatmap) with hover tooltips
 js/battery.js            Battery model: power draw, charging, SOH fade, BMS limits (pure functions)

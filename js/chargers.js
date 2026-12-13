@@ -51,10 +51,13 @@ function samplePoints(g, d) {
 
 const inAisles = (layout, x, z, eps = 1e-6) => layout.aisles.some((a) => x >= a.x0 - eps && x <= a.x1 + eps && z >= a.z0 - eps && z <= a.z1 + eps);
 
-// null bila valid, selain itu alasan: 'aisle' (keluar jalan / masuk slot) atau 'overlap' (bertumpuk charger lain).
+// null bila valid, selain itu alasan: 'aisle' (keluar jalan / masuk slot), 'nogo' (di area no-go)
+// atau 'overlap' (bertumpuk charger lain).
 export function chargerProblem(c, d, layout, others = []) {
     const g = chargerGeom(c, d);
-    if (!samplePoints(g, d).every(([x, z]) => inAisles(layout, x, z, 0.01))) return 'aisle';
+    const pts = samplePoints(g, d);
+    if (!pts.every(([x, z]) => inAisles(layout, x, z, 0.01))) return 'aisle';
+    if ((layout.noGo || []).some((r) => pts.some(([x, z]) => x > r.x0 - 0.1 && x < r.x1 + 0.1 && z > r.z0 - 0.1 && z < r.z1 + 0.1))) return 'nogo';
     for (const o of others) {
         if (o === c) continue;
         const h = chargerGeom(o, d);

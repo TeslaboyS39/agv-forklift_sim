@@ -6,11 +6,12 @@ import { tr } from './i18n.js';
 import { chargerProblem } from './chargers.js';
 import { palletSpec, pickSpread, lateralSlack } from './pallet.js';
 import { rackPitch, MIN_RACK_GAP } from './rack.js';
+import { MAX_AGVS, MIN_AREA_PER_AGV } from './fleet.js';
 
 // id input di form; label untuk pesan error ada di i18n.js sebagai 'f.<id>'
 export const FIELDS = [
     'areaLength', 'areaWidth', 'pathWidth', 'boxGap', 'maxLevels', 'fillPercent',
-    'agvLength', 'agvWidth', 'agvHeight', 'maxSpeed', 'agvMass', 'capacity', 'loadCenter',
+    'agvLength', 'agvWidth', 'agvHeight', 'maxSpeed', 'agvMass', 'capacity', 'loadCenter', 'agvCount',
     'paletteLength', 'paletteWidth', 'palletHeight', 'boxHeight', 'boxMassMin', 'boxMassMax',
     'battCapacity', 'battVoltage', 'battSoc', 'battSoh', 'chargePower', 'chargeAt', 'resumeAt',
 ];
@@ -65,6 +66,14 @@ export function validate(c) {
     c.maxLevels = Math.round(c.maxLevels);
     c.fillPercent = Math.min(100, c.fillPercent);
     if (c.maxLevels < 1 || c.maxLevels > 9) errors.push(tr('v.levels'));
+    // Armada: dibatasi agar tetap ringan di browser dan masuk akal untuk luas gudang
+    if (!Number.isInteger(c.agvCount) || c.agvCount < 1 || c.agvCount > MAX_AGVS) errors.push(tr('v.agvCount', { max: MAX_AGVS }));
+    else if (c.agvCount > 1) {
+        const per = (c.areaLength * c.areaWidth) / c.agvCount;
+        if (per < MIN_AREA_PER_AGV) warnings.push(tr('v.agvCrowded', { n: c.agvCount, m2: Math.round(per), min: MIN_AREA_PER_AGV }));
+        // tiap AGV butuh charger sebagai home: posisi awal + tempat parkir saat menganggur (tidak menyumbat lorong)
+        if ((c.chargers || []).length < c.agvCount) errors.push(tr('v.agvChargers', { n: c.agvCount, ch: (c.chargers || []).length }));
+    }
     if (c.palletHeight < 0.1) errors.push(tr('v.palletH'));
     if (c.agvHeight < 0.4) errors.push(tr('v.agvH'));
     if (c.agvWidth + 0.2 > c.pathWidth) errors.push(tr('v.aisle'));
@@ -83,6 +92,13 @@ export function validate(c) {
     if (c.storageFormat === 'hybrid' && !layout.rack.rows) warnings.push(tr('v.noRackRows'));
     const zc = layout.zoneCount;
     if (layout.slots.length && zc.in + zc.out + zc.stg === layout.slots.length) warnings.push(tr('v.noStorage'));
+    // Slot yang jalan aksesnya (sisi depan, sepanjang AGV) tertutup area no-go: tidak bisa dilayani AGV
+    const reach = c.agvLength + 0.5;
+    const shut = layout.slots.filter((s) => (layout.noGo || []).some((r) => {
+        const za = s.face < 0 ? s.z - c.paletteLength / 2 - reach : s.z + c.paletteLength / 2, zb = za + reach;
+        return s.x + c.paletteWidth / 2 > r.x0 && s.x - c.paletteWidth / 2 < r.x1 && zb > r.z0 && za < r.z1;
+    }));
+    if (shut.length) warnings.push(tr('v.noGoBlocks', { n: shut.length, list: shut.slice(0, 4).map((s) => s.id).join(', ') + (shut.length > 4 ? '…' : '') }));
     const turnNeed = totalLen + 0.3;
     if (c.pathWidth < turnNeed) warnings.push(tr('v.turn', { need: turnNeed.toFixed(2) }));
     // Mode otomatis: AGV + muatan harus bisa berputar di jalan (diagonal footprint + ruang aman)
@@ -102,7 +118,7 @@ export function validate(c) {
     // Charging station (diatur di preview peta): harus menempel dinding di depan jalan, tidak bertumpuk
     (c.chargers || []).forEach((ch, i) => {
         const p = chargerProblem(ch, d, layout, c.chargers);
-        if (p) errors.push(tr(p === 'overlap' ? 'v.chargerOverlap' : 'v.chargerAisle', { n: i + 1 }));
+        if (p) errors.push(tr(p === 'overlap' ? 'v.chargerOverlap' : p === 'nogo' ? 'v.chargerNoGo' : 'v.chargerAisle', { n: i + 1 }));
     });
     if (!(c.chargers || []).length) warnings.push(tr('v.noCharger'));
 

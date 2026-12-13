@@ -15,8 +15,8 @@ export function slotAt(S, x, z) {
     const i = Math.round((x - lay.sx) / lay.pitch);
     if (i < 0 || i >= lay.nx) return null;
     for (let r = 0; r < lay.rows.length; r++) {
-        const s = lay.slots[r * lay.nx + i];
-        if (Math.abs(x - s.x) <= d.pw / 2 && Math.abs(z - s.z) <= d.pd / 2) return s;
+        const s = lay.grid[r * lay.nx + i];
+        if (s && Math.abs(x - s.x) <= d.pw / 2 && Math.abs(z - s.z) <= d.pd / 2) return s;
     }
     return null;
 }

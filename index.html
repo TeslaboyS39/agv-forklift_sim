@@ -17,6 +17,7 @@
         <span id="simClock">T+00:00:00</span>
         <div class="sim-ctl">
             <button class="icon-btn" id="btnPause" data-i18n-title="sim.pause"><svg viewBox="0 0 24 24"><path d="M7 5h4v14H7zM13 5h4v14h-4z" class="fill"/></svg></button>
+            <div id="fleetBar" style="display:none" data-i18n-title="fleet.title"></div>
             <div class="seg" id="speedSeg" data-i18n-title="sim.speed"><button type="button" data-speed="1">1&times;</button><button type="button" data-speed="2">2&times;</button><button type="button" data-speed="5">5&times;</button><button type="button" data-speed="10">10&times;</button><button type="button" data-speed="20">20&times;</button><button type="button" data-speed="50">50&times;</button><button type="button" data-speed="100">100&times;</button><button type="button" data-speed="200">200&times;</button></div>
         </div>
         <div class="spacer"></div>
@@ -103,12 +104,13 @@
                     <div class="field"><label for="sh_orderQty" data-i18n="sh.orderQty"></label><div class="unit"><input type="number" step="1" id="sh_orderQty"><span>plt</span></div></div>
                     <div class="field"><label for="sh_shipEvery" data-i18n="sh.shipEvery"></label><div class="unit"><input type="number" step="any" id="sh_shipEvery"><span>min</span></div></div>
                     <div class="field"><label for="sh_clusterEvery" data-i18n="sh.clusterEvery"></label><div class="unit"><input type="number" step="any" id="sh_clusterEvery"><span>min</span></div></div>
+                    <div class="field"><label for="sh_slotting" data-i18n="sh.slotting">Putaway slotting</label><select id="sh_slotting"><option value="abc" data-i18n="slot.abc">ABC (fast near exits)</option><option value="nearest" data-i18n="slot.nearest">Nearest free</option><option value="random" data-i18n="slot.random">Random</option></select></div>
                     <div class="sub-head" data-i18n="sh.stgHead">Staging (people)</div>
                     <div class="field"><label for="sh_unpackMin" data-i18n="sh.unpackMin"></label><div class="unit"><input type="number" step="any" id="sh_unpackMin"><span>min</span></div></div>
                     <div class="field"><label for="sh_packMin" data-i18n="sh.packMin"></label><div class="unit"><input type="number" step="any" id="sh_packMin"><span>min</span></div></div>
                     <div class="field"><label for="sh_workers" data-i18n="sh.workers"></label><div class="unit"><input type="number" step="1" id="sh_workers"><span>ppl</span></div></div>
                     <div class="field"><label for="sh_jitter" data-i18n="sh.jitter"></label><div class="unit"><input type="number" step="1" id="sh_jitter"><span>±%</span></div></div>
-                    <div class="task-foot"><button class="btn primary" id="btnShift">Start shift</button><button class="btn" id="btnReport" data-i18n="sh.report">Report</button></div>
+                    <div class="task-foot shift-btns"><button class="btn primary" id="btnShift">Start shift</button><button class="btn" id="btnShiftPause">Pause</button><button class="btn" id="btnShiftReset" data-i18n="sh.reset" data-i18n-title="sh.resetTip">Reset</button><button class="btn" id="btnReport" data-i18n="sh.report">Report</button></div>
                     <div id="shMsg"></div>
                     <div id="shLive"></div>
                 </div>
@@ -214,6 +216,11 @@
                 <section class="chart"><h3 data-i18n="rp.chZones">Pallets in zones</h3><div class="legend" id="lgZones"></div><div class="cv"><canvas id="chZones"></canvas></div></section>
                 <section class="chart"><h3 data-i18n="rp.chBacklog">Waiting work</h3><div class="legend" id="lgBacklog"></div><div class="cv"><canvas id="chBacklog"></canvas></div></section>
                 <section class="chart wide"><h3 data-i18n="rp.chHeat">AGV traffic heatmap</h3><div class="legend" id="lgHeat"></div><div class="cv"><canvas id="chHeat"></canvas></div></section>
+                <section class="chart wide"><h3 data-i18n="rp.cmp">Compared with the previous run</h3><table class="rp-table" id="rpCmp"></table></section>
+                <section class="chart wide"><h3 data-i18n="rp.units">Per AGV</h3><table class="rp-table" id="rpUnits"></table></section>
+                <section class="chart"><h3 data-i18n="rp.chStore">Storage utilization</h3><div class="legend"></div><div class="cv"><canvas id="chStore"></canvas></div></section>
+                <section class="chart"><h3 data-i18n="rp.capacity">Warehouse capacity: start vs end</h3><table class="rp-table" id="rpCap"></table></section>
+                <section class="chart"><h3 data-i18n="rp.abc">Fast / medium / slow moving</h3><table class="rp-table" id="rpAbc"></table></section>
                 <section class="chart"><h3 data-i18n="rp.byFlow">Per flow</h3><table class="rp-table" id="rpTable"></table></section>
                 <section class="chart"><h3 data-i18n="rp.lead">Lead times</h3><table class="rp-table" id="rpLead"></table></section>
             </div>
@@ -282,6 +289,7 @@
                     <div class="field"><label for="agvMass" data-i18n="setup.agvMass">AGV mass (unloaded)</label><div class="unit"><input type="number" step="any" id="agvMass" value="2800"><span>kg</span></div></div>
                     <div class="field"><label for="capacity" data-i18n="setup.capacity">Lift capacity (rated)</label><div class="unit"><input type="number" step="any" id="capacity" value="1500"><span>kg</span></div></div>
                     <div class="field"><label for="loadCenter" data-i18n="setup.loadCenter">Load center (rated)</label><div class="unit"><input type="number" step="any" id="loadCenter" value="0.6"><span>m</span></div></div>
+                    <div class="field"><label for="agvCount" data-i18n="setup.agvCount">Number of AGVs (1-6)</label><div class="unit"><input type="number" step="1" min="1" max="6" id="agvCount" value="1"><span>AGV</span></div></div>
                 </fieldset>
                 <fieldset>
                     <legend data-i18n="setup.pallet">Pallet &amp; Box</legend>
@@ -315,6 +323,14 @@
                     <button type="button" data-tool="stg" data-i18n-title="tool.stgTip"><i style="background:#00a888"></i><span data-i18n="tool.stg">Staging</span></button>
                     <button type="button" data-tool="rack" data-i18n-title="tool.rackTip"><i style="background:#2f6fb3"></i><span data-i18n="tool.rack">Rack row</span></button>
                     <button type="button" data-tool="storage" data-i18n-title="tool.storageTip"><i style="background:#f2b01e"></i><span data-i18n="tool.storage">Storage</span></button>
+                    <button type="button" data-tool="aisle" data-i18n-title="tool.aisleTip"><i style="background:#1d2126;border:1px solid #8a929c"></i><span data-i18n="tool.aisle">Aisle</span></button>
+                    <button type="button" data-tool="nogo" data-i18n-title="tool.nogoTip"><i style="background:#f0524b"></i><span data-i18n="tool.nogo">No-go</span></button>
+                </div>
+                <div class="layout-actions">
+                    <button type="button" class="la-btn" id="btnUndoLayout" data-i18n-title="tool.undoTip"><svg viewBox="0 0 24 24"><path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 010 12h-3"/></svg><span data-i18n="tool.undo">Undo</span></button>
+                    <span class="spacer"></span>
+                    <button type="button" class="la-btn" id="btnRandomLayout" data-i18n-title="tool.randomTip"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"/><circle cx="9" cy="9" r="1.2" class="fill"/><circle cx="15" cy="15" r="1.2" class="fill"/><circle cx="15" cy="9" r="1.2" class="fill"/><circle cx="9" cy="15" r="1.2" class="fill"/></svg><span data-i18n="tool.random">Random layout</span></button>
+                    <button type="button" class="la-btn" id="btnClearLayout" data-i18n-title="tool.clearTip"><svg viewBox="0 0 24 24"><path d="M5 7h14M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg><span data-i18n="tool.clear">Clear</span></button>
                 </div>
                 <canvas id="previewMap"></canvas>
                 <div class="preview-info"><span id="previewInfo"></span><span id="previewFlash"></span></div>
@@ -327,6 +343,9 @@
         </div>
         <div id="formMsg"></div>
         <div class="modal-foot">
+            <button type="button" class="btn sm" id="btnExport" data-i18n="sc.export" data-i18n-title="sc.exportTip">Export setup</button>
+            <button type="button" class="btn sm" id="btnImport" data-i18n="sc.import" data-i18n-title="sc.importTip">Import setup</button>
+            <input type="file" id="importFile" accept=".json,application/json" hidden>
             <small data-i18n="setup.units">All sizes in meters unless stated otherwise.</small>
             <button type="button" class="btn" id="btnResume" style="display:none" data-i18n="setup.resume">Resume</button>
             <button type="submit" class="btn primary" data-i18n="setup.start">Start Simulation</button>
